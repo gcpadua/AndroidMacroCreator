@@ -66,21 +66,34 @@ jobs:
           $v = $v.Trim().TrimStart('v')
           echo "version=$v" >> $env:GITHUB_OUTPUT
 
-      - name: Install build dependencies
+      - name: Install build dependencies (includes PyAV H.264 decoder)
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements-build.txt
 
-      - name: Build Windows standalone .exe
+      - name: Build plug-and-play Windows .exe
         run: python scripts/build_windows.py --clean --version "${{ steps.ver.outputs.version }}"
 
-      - name: Verify Windows artifact
+      - name: Smoke-test bundled dependencies inside .exe (clean PATH)
         shell: pwsh
         run: |
-          Get-ChildItem dist\*.exe
-          if ((Get-ChildItem dist\*.exe).Count -lt 1) {
-            throw "No .exe artifact produced"
+          $exe = Get-ChildItem dist\*.exe | Select-Object -First 1
+          if (-not $exe) { throw "No .exe artifact produced" }
+          Write-Host "Testing $($exe.FullName) ($([math]::Round($exe.Length / 1MB, 1)) MB)"
+          $origPath = $env:PATH
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          $outFile = Join-Path (Get-Location) "deps-win.json"
+          try {
+            $proc = Start-Process -FilePath $exe.FullName -ArgumentList "--check-deps", "--check-deps-out", $outFile -Wait -PassThru
+          } finally {
+            $env:PATH = $origPath
           }
+          if (-not (Test-Path $outFile)) { throw "Dependency report not written (exit=$($proc.ExitCode))" }
+          $jsonText = Get-Content $outFile -Raw
+          Write-Host $jsonText
+          $report = $jsonText | ConvertFrom-Json
+          if ($proc.ExitCode -ne 0 -or -not $report.plug_and_play_ready) { throw "Plug-and-play dependency check failed!" }
+          if ($report.h264_decoder -ne "pyav") { throw "Expected bundled PyAV H.264 decoder, got $($report.h264_decoder)" }
 
       - name: Upload Windows .exe artifact
         uses: actions/upload-artifact@v4
@@ -121,20 +134,33 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y python3-tk tk-dev file desktop-file-utils curl
 
-      - name: Install Python build dependencies
+      - name: Install Python build dependencies (includes PyAV H.264 decoder)
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements-build.txt
 
-      - name: Build Linux AppImage
+      - name: Build plug-and-play Linux AppImage
         run: |
           chmod +x scripts/build_linux_appimage.sh
           PYTHON_BIN="$(which python)" ./scripts/build_linux_appimage.sh "${{ steps.ver.outputs.version }}"
 
-      - name: Verify Linux AppImage artifact
+      - name: Smoke-test bundled dependencies inside AppImage (clean PATH)
         run: |
-          ls -lh dist/*.AppImage
-          file dist/*.AppImage
+          APPIMG="$(ls dist/*.AppImage | head -n 1)"
+          ls -lh "${APPIMG}"
+          file "${APPIMG}"
+          # Run with minimal PATH (no system adb, scrcpy, or ffmpeg) to prove plug-and-play bundling
+          env -i HOME="${HOME}" PATH="/bin" "${APPIMG}" --appimage-extract-and-run --check-deps --check-deps-out deps-linux.json
+          cat deps-linux.json
+          python -c "
+          import json
+          r = json.load(open('deps-linux.json'))
+          assert r['plug_and_play_ready'] is True, r
+          assert r['h264_decoder'] == 'pyav', r
+          assert r['extracted_bin_dir'] and r['adb_path'].startswith(r['extracted_bin_dir']), r
+          assert r['scrcpy_server_path'].startswith(r['extracted_bin_dir']), r
+          print('Linux AppImage plug-and-play verification PASSED!')
+          "
 
       - name: Upload Linux AppImage artifact
         uses: actions/upload-artifact@v4

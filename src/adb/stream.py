@@ -11,7 +11,7 @@ from typing import Callable, Optional
 from PIL import Image
 
 from .client import AdbClient, AdbError
-from .scrcpy import ScrcpySession, find_ffmpeg_executable, find_scrcpy_server
+from .scrcpy import ScrcpySession, find_ffmpeg_executable, find_scrcpy_server, is_pyav_available
 
 
 @dataclass(frozen=True)
@@ -238,13 +238,14 @@ class ScreenStream:
 
     def _try_start_scrcpy(self, serial: str) -> bool:
         server_path = find_scrcpy_server(self._custom_scrcpy_path)
-        ffmpeg_path = find_ffmpeg_executable(self._custom_ffmpeg_path)
-        if not server_path or not ffmpeg_path:
+        has_pyav = is_pyav_available()
+        ffmpeg_path = None if has_pyav else find_ffmpeg_executable(self._custom_ffmpeg_path)
+        if not server_path or (not has_pyav and not ffmpeg_path):
             missing = []
             if not server_path:
                 missing.append("scrcpy-server")
-            if not ffmpeg_path:
-                missing.append("ffmpeg")
+            if not has_pyav and not ffmpeg_path:
+                missing.append("PyAV/ffmpeg")
             with self._lock:
                 self._scrcpy_failed_for_serial = serial
                 self._active_backend = "adb"
@@ -286,7 +287,7 @@ class ScreenStream:
                 return False
             self._scrcpy_session = session
             self._active_backend = "scrcpy"
-            self._backend_detail = f"scrcpy H.264 ({self._scrcpy_max_fps} FPS)"
+            self._backend_detail = f"scrcpy H.264 ({self._scrcpy_max_fps} FPS • {session.decoder_name})"
             self._consecutive_errors = 0
             self._last_error = None
         return True

@@ -1,4 +1,4 @@
-"""Application configuration persistence and packaging-safe paths (Linux & Windows)."""
+"""Application configuration persistence, packaging-safe paths, and bundled tool extraction."""
 
 from __future__ import annotations
 
@@ -6,8 +6,15 @@ from dataclasses import asdict, dataclass
 import json
 import os
 from pathlib import Path
+import shutil
+import stat
 import sys
+import threading
 from typing import Optional
+
+
+_extract_lock = threading.Lock()
+_extracted_dir_cache: Optional[Path] = None
 
 
 def is_packaged() -> bool:
@@ -34,7 +41,7 @@ def get_executable_dir() -> Path:
 
 
 def get_user_data_dir() -> Path:
-    """Return a writable persistent directory for config.json and macros/.
+    """Return a writable persistent directory for config.json, macros/, and extracted runtime tools.
 
     - Running from source: keeps using the project root directory.
     - Running as Windows .exe: uses `%APPDATA%/AndroidMacroCreator`.
@@ -52,6 +59,75 @@ def get_user_data_dir() -> Path:
     xdg_data = os.environ.get("XDG_DATA_HOME", "").strip()
     root = Path(xdg_data).expanduser() if xdg_data else (Path.home() / ".local" / "share")
     return (root / "AndroidMacroCreator").resolve()
+
+
+def get_bundled_vendor_dir() -> Path:
+    """Return the directory where bundled tools (`adb`, `scrcpy-server`) live inside the bundle/repo."""
+    bundle_vendor = get_bundle_dir() / "vendor"
+    if bundle_vendor.is_dir():
+        return bundle_vendor
+    # Development fallback: vendor/<platform>/
+    plat_sub = "windows" if sys.platform == "win32" else "linux"
+    dev_vendor = get_bundle_dir() / "vendor" / plat_sub
+    return dev_vendor
+
+
+def ensure_bundled_tools_extracted() -> Optional[Path]:
+    """Extract bundled `vendor/` binaries into a persistent writable `bin/` folder when packaged.
+
+    Extracting `adb` out of PyInstaller's temporary `_MEI*` folder or read-only AppImage
+    SquashFS ensures the background `adb` daemon never locks the temp dir or SquashFS mount on exit.
+    """
+    global _extracted_dir_cache
+
+    with _extract_lock:
+        vendor_candidates = []
+        bundle_vendor = get_bundle_dir() / "vendor"
+        plat_sub = "windows" if sys.platform == "win32" else "linux"
+        if (bundle_vendor / plat_sub).is_dir():
+            vendor_candidates.append(bundle_vendor / plat_sub)
+        if bundle_vendor.is_dir():
+            vendor_candidates.append(bundle_vendor)
+
+        src_files = []
+        for vdir in vendor_candidates:
+            files = [p for p in vdir.iterdir() if p.is_file()]
+            if files:
+                src_files = files
+                break
+
+        if not src_files:
+            return None
+
+        # When running directly from source, use the vendor folder in place
+        if not is_packaged():
+            return src_files[0].parent
+
+        if _extracted_dir_cache is not None and _extracted_dir_cache.is_dir():
+            return _extracted_dir_cache
+
+        target_dir = get_user_data_dir() / "bin"
+        target_dir.mkdir(parents=True, exist_ok=True)
+
+        for src in src_files:
+            dst = target_dir / src.name
+            needs_copy = not dst.is_file() or dst.stat().st_size != src.stat().st_size
+            if needs_copy:
+                try:
+                    shutil.copy2(src, dst)
+                except PermissionError:
+                    # e.g. adb.exe daemon already running from target_dir; existing binary is usable
+                    if not dst.is_file():
+                        raise
+            if sys.platform != "win32" and src.name in ("adb", "ffmpeg"):
+                try:
+                    mode = dst.stat().st_mode
+                    dst.chmod(mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+                except OSError:
+                    pass
+
+        _extracted_dir_cache = target_dir
+        return target_dir
 
 
 DEFAULT_APP_DIR = get_user_data_dir()
@@ -98,7 +174,6 @@ class AppConfig:
                 return cls()
             valid_fields = {f for f in cls.__dataclass_fields__}
             filtered = {k: v for k, v in data.items() if k in valid_fields}
-            # Migrate old default "auto" to "scrcpy" so existing configs get low latency automatically
             if filtered.get("capture_mode") == "auto":
                 filtered["capture_mode"] = "scrcpy"
             return cls(**filtered)

@@ -72,7 +72,7 @@ def _subprocess_kwargs() -> dict:
 
 
 def find_adb_executable(custom_path: str = "") -> Optional[str]:
-    """Locate the ADB executable on Linux or Windows (including next to packaged .exe / AppImage)."""
+    """Locate the ADB executable on Linux or Windows (system PATH or bundled plug-and-play binary)."""
     if custom_path:
         candidate = Path(custom_path).expanduser()
         if candidate.is_file():
@@ -82,14 +82,19 @@ def find_adb_executable(custom_path: str = "") -> Optional[str]:
     if which_adb:
         return which_adb
 
-    from src.config import get_bundle_dir, get_executable_dir
+    from src.config import ensure_bundled_tools_extracted, get_bundle_dir, get_executable_dir
+
+    candidates: List[Path] = []
+    extracted = ensure_bundled_tools_extracted()
+    if extracted is not None:
+        candidates.append(extracted / ("adb.exe" if sys.platform == "win32" else "adb"))
 
     search_roots = [get_executable_dir(), get_bundle_dir()]
-    candidates: List[Path] = []
-
     if sys.platform == "win32":
         for root in search_roots:
             candidates.extend([
+                root / "vendor" / "windows" / "adb.exe",
+                root / "vendor" / "adb.exe",
                 root / "platform-tools" / "adb.exe",
                 root / "scrcpy" / "adb.exe",
                 root / "adb.exe",
@@ -110,6 +115,8 @@ def find_adb_executable(custom_path: str = "") -> Optional[str]:
     else:
         for root in search_roots:
             candidates.extend([
+                root / "vendor" / "linux" / "adb",
+                root / "vendor" / "adb",
                 root / "platform-tools" / "adb",
                 root / "adb",
             ])

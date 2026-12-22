@@ -23,14 +23,29 @@ A cross-platform (Linux & Windows) Python + Tkinter desktop application to autom
 
 ---
 
-## Requirements
+## Quick Start (Plug-and-Play Releases)
+
+Download the latest standalone binary from [GitHub Releases](https://github.com/gcpadua/AndroidMacroCreator/releases) — **no Python, ADB, scrcpy, or FFmpeg installation required**:
+
+- **Windows**: Download `AndroidMacroCreator-<version>-windows-x64.exe` and double-click it.
+- **Linux**: Download `AndroidMacroCreator-<version>-linux-x86_64.AppImage`, make it executable (`chmod +x AndroidMacroCreator-*.AppImage`), and run it.
+
+Every release build bundles:
+- **ADB** (`adb.exe` + USB DLLs on Windows / `adb` on Linux)
+- **`scrcpy-server`** (hardware H.264 streaming & instant binary touch control)
+- **Built-in FFmpeg H.264 decoder (`PyAV` / `libavcodec`)** in-process (zero external `ffmpeg` binary required)
+
+---
+
+## Requirements (Running from Source)
 
 - **Python 3.10+** (with Tkinter enabled)
 - **ADB** (Android Platform Tools)
-- **scrcpy** (provides `scrcpy-server`) and **FFmpeg** — *strongly recommended* for low-latency (~30 FPS) streaming and instant touch injection (automatic pure-ADB fallback works without them)
+- **scrcpy** (provides `scrcpy-server`) and **PyAV** (`pip install av`) or **FFmpeg** — *strongly recommended* for low-latency (~30 FPS) streaming and instant touch injection (automatic pure-ADB fallback works without them)
 - Python packages:
   - `Pillow`
   - `numpy`
+  - `av` *(optional when running from source if `ffmpeg` CLI is installed; bundled in release builds)*
 
 ---
 
@@ -81,9 +96,11 @@ python3 -m unittest discover -s tests -v
 
 ---
 
-## Building Standalone Binaries
+## Building Standalone Plug-and-Play Binaries
 
-Pre-built **Windows (`.exe`)** and **Linux (`AppImage`)** binaries are automatically published on the [GitHub Releases](https://github.com/gcpadua/AndroidMacroCreator/releases) page whenever a new version tag (`v*`) is pushed.
+Pre-built **Windows (`.exe`)** and **Linux (`AppImage`)** binaries (including bundled **ADB**, **`scrcpy-server`**, and in-process **PyAV / FFmpeg H.264** decoding) are automatically published on the [GitHub Releases](https://github.com/gcpadua/AndroidMacroCreator/releases) page whenever a new version tag (`v*`) is pushed.
+
+During build, [`scripts/fetch_vendor.py`](scripts/fetch_vendor.py) automatically downloads pinned official `Genymobile/scrcpy` binaries (`adb` + `scrcpy-server`) into `vendor/<platform>/` (ignored by Git so the repository stays lightweight) and bundles them alongside `PyAV`.
 
 ### Build Windows `.exe` Locally
 

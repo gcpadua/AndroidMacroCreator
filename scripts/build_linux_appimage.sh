@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build a portable Linux x86_64 AppImage for Android Macro Creator.
+# Build a self-contained plug-and-play Linux x86_64 AppImage (bundles ADB, scrcpy-server, and PyAV H.264).
 # Usage: ./scripts/build_linux_appimage.sh [version]
 set -euo pipefail
 
@@ -16,12 +16,15 @@ fi
 VERSION="${RAW_VERSION#v}"
 VERSION="$(printf '%s' "${VERSION}" | sed 's/[^0-9A-Za-z._-]/-/g')"
 
-echo "==> Building Android Macro Creator v${VERSION} Linux AppImage..."
+echo "==> Building Android Macro Creator v${VERSION} plug-and-play Linux AppImage..."
 
 # Ensure icons exist
 if [[ ! -f "assets/icon.png" ]]; then
     "${PYTHON_BIN}" scripts/generate_icons.py
 fi
+
+# Fetch official Linux adb + scrcpy-server into vendor/linux/
+"${PYTHON_BIN}" scripts/fetch_vendor.py --platform linux
 
 BUILD_ROOT="${REPO_ROOT}/build/linux"
 APPDIR="${BUILD_ROOT}/AppDir"
@@ -31,7 +34,7 @@ TOOLS_DIR="${REPO_ROOT}/build/tools"
 rm -rf "${BUILD_ROOT}"
 mkdir -p "${APPDIR}/usr/bin" "${APPDIR}/usr/share/applications" "${APPDIR}/usr/share/icons/hicolor/256x256/apps" "${DIST_DIR}" "${TOOLS_DIR}"
 
-# Build onedir bundle with PyInstaller (faster startup inside AppImage than onefile)
+# Build onedir bundle with PyInstaller (bundles Python, Tk, Pillow, NumPy, PyAV/libavcodec, ADB & scrcpy-server)
 "${PYTHON_BIN}" -m PyInstaller \
     --noconfirm \
     --clean \
@@ -42,8 +45,10 @@ mkdir -p "${APPDIR}/usr/bin" "${APPDIR}/usr/share/applications" "${APPDIR}/usr/s
     --workpath "${BUILD_ROOT}/pyinstaller-work" \
     --specpath "${BUILD_ROOT}" \
     --add-data "${REPO_ROOT}/assets:assets" \
+    --add-data "${REPO_ROOT}/vendor/linux:vendor" \
     --hidden-import PIL._tkinter_finder \
     --hidden-import PIL.ImageTk \
+    --collect-all av \
     --collect-submodules src \
     "${REPO_ROOT}/main.py"
 
@@ -96,7 +101,6 @@ fi
 OUTPUT_APPIMAGE="${DIST_DIR}/AndroidMacroCreator-${VERSION}-linux-x86_64.AppImage"
 rm -f "${OUTPUT_APPIMAGE}"
 
-# Use --appimage-extract-and-run when appimagetool is itself an AppImage (works without FUSE in CI/containers)
 if [[ "${APPIMAGETOOL_BIN}" == *.AppImage ]]; then
     ARCH=x86_64 "${APPIMAGETOOL_BIN}" --appimage-extract-and-run "${APPDIR}" "${OUTPUT_APPIMAGE}"
 else
@@ -104,5 +108,5 @@ else
 fi
 
 chmod +x "${OUTPUT_APPIMAGE}"
-echo "==> Linux AppImage build complete: ${OUTPUT_APPIMAGE}"
+echo "==> Linux plug-and-play AppImage build complete: ${OUTPUT_APPIMAGE}"
 ls -lh "${OUTPUT_APPIMAGE}"

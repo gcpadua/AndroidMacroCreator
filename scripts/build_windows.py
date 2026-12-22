@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a standalone Windows .exe for Android Macro Creator using PyInstaller."""
+"""Build a self-contained plug-and-play Windows .exe (bundles ADB, scrcpy-server, and PyAV H.264)."""
 
 from __future__ import annotations
 
@@ -28,7 +28,7 @@ def sanitize_version(raw: str) -> str:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Build Windows standalone .exe via PyInstaller.")
+    parser = argparse.ArgumentParser(description="Build plug-and-play Windows standalone .exe via PyInstaller.")
     parser.add_argument(
         "--version",
         default=os.environ.get("APP_VERSION", ""),
@@ -38,6 +38,11 @@ def main() -> None:
         "--clean",
         action="store_true",
         help="Remove build/ and dist/ before building.",
+    )
+    parser.add_argument(
+        "--skip-vendor",
+        action="store_true",
+        help="Skip downloading ADB and scrcpy-server into vendor/windows/.",
     )
     args = parser.parse_args()
 
@@ -53,6 +58,13 @@ def main() -> None:
     icon_png = PROJECT_ROOT / "assets" / "icon.png"
     if not icon_ico.is_file() or not icon_png.is_file():
         subprocess.run([sys.executable, str(PROJECT_ROOT / "scripts" / "generate_icons.py")], check=True)
+
+    vendor_dir = PROJECT_ROOT / "vendor" / "windows"
+    if not args.skip_vendor:
+        subprocess.run(
+            [sys.executable, str(PROJECT_ROOT / "scripts" / "fetch_vendor.py"), "--platform", "windows"],
+            check=True,
+        )
 
     output_stem = f"AndroidMacroCreator-{version}-windows-x64"
     add_data_sep = ";" if sys.platform == "win32" else ":"
@@ -73,9 +85,12 @@ def main() -> None:
         f"--add-data={PROJECT_ROOT / 'assets'}{add_data_sep}assets",
         "--hidden-import=PIL._tkinter_finder",
         "--hidden-import=PIL.ImageTk",
+        "--collect-all=av",
         "--collect-submodules=src",
-        str(PROJECT_ROOT / "main.py"),
     ]
+    if vendor_dir.is_dir():
+        cmd.append(f"--add-data={vendor_dir}{add_data_sep}vendor")
+    cmd.append(str(PROJECT_ROOT / "main.py"))
 
     print("Running PyInstaller:", " ".join(cmd))
     subprocess.run(cmd, cwd=PROJECT_ROOT, check=True)
@@ -84,7 +99,7 @@ def main() -> None:
     if not expected.is_file():
         raise FileNotFoundError(f"Expected output binary was not created: {expected}")
     size_mb = expected.stat().st_size / (1024.0 * 1024.0)
-    print(f"Windows build complete: {expected} ({size_mb:.1f} MB)")
+    print(f"Windows plug-and-play build complete: {expected} ({size_mb:.1f} MB)")
 
 
 if __name__ == "__main__":

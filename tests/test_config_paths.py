@@ -5,13 +5,21 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
-from src.config import get_executable_dir, get_user_data_dir, is_packaged
+import src.config as cfg
+from src.config import ensure_bundled_tools_extracted, get_executable_dir, get_user_data_dir, is_packaged
 
 
 class TestConfigPaths(unittest.TestCase):
+    def setUp(self) -> None:
+        cfg._extracted_dir_cache = None
+
+    def tearDown(self) -> None:
+        cfg._extracted_dir_cache = None
+
     def test_source_mode_uses_project_root(self) -> None:
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop("APPIMAGE", None)
@@ -40,6 +48,28 @@ class TestConfigPaths(unittest.TestCase):
             os.environ.pop("APPIMAGE", None)
             self.assertTrue(is_packaged())
             self.assertEqual(get_user_data_dir(), Path("/tmp/win_appdata/AndroidMacroCreator").resolve())
+
+    def test_ensure_bundled_tools_extracted_copies_vendor_to_writable_bin(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            fake_meipass = tmp_path / "meipass"
+            fake_vendor = fake_meipass / "vendor"
+            fake_vendor.mkdir(parents=True)
+            (fake_vendor / "adb").write_bytes(b"fake-adb-binary")
+            (fake_vendor / "scrcpy-server").write_bytes(b"fake-scrcpy-jar")
+
+            fake_xdg = tmp_path / "xdg"
+            with patch.object(sys, "frozen", True, create=True), \
+                 patch.object(sys, "_MEIPASS", str(fake_meipass), create=True), \
+                 patch.object(sys, "platform", "linux"), \
+                 patch.dict(os.environ, {"XDG_DATA_HOME": str(fake_xdg)}, clear=False):
+                os.environ.pop("APPIMAGE", None)
+                extracted = ensure_bundled_tools_extracted()
+                self.assertIsNotNone(extracted)
+                assert extracted is not None
+                self.assertEqual(extracted, (fake_xdg / "AndroidMacroCreator" / "bin").resolve())
+                self.assertEqual((extracted / "adb").read_bytes(), b"fake-adb-binary")
+                self.assertEqual((extracted / "scrcpy-server").read_bytes(), b"fake-scrcpy-jar")
 
 
 if __name__ == "__main__":

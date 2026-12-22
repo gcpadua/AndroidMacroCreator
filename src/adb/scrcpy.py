@@ -52,8 +52,17 @@ PRESSURE_MAX = 0xFFFF
 REMOTE_SERVER_PATH = "/data/local/tmp/scrcpy-server.jar"
 
 
+def is_pyav_available() -> bool:
+    """Return True if PyAV (in-process FFmpeg libavcodec) is importable and functional."""
+    try:
+        import av  # type: ignore[import-not-found]
+        return hasattr(av, "CodecContext")
+    except Exception:
+        return False
+
+
 def find_scrcpy_server(custom_path: str = "") -> Optional[str]:
-    """Locate the `scrcpy-server` jar on Linux or Windows (including next to packaged .exe / AppImage)."""
+    """Locate the `scrcpy-server` jar on Linux or Windows (bundled plug-and-play or system)."""
     if custom_path:
         candidate = Path(custom_path).expanduser()
         if candidate.is_file():
@@ -63,9 +72,28 @@ def find_scrcpy_server(custom_path: str = "") -> Optional[str]:
     if env_path and Path(env_path).is_file():
         return env_path
 
-    from src.config import get_bundle_dir, get_executable_dir
+    from src.config import ensure_bundled_tools_extracted, get_bundle_dir, get_executable_dir
 
     candidates: List[Path] = []
+
+    # Prefer bundled scrcpy-server when present (guarantees plug-and-play tested version)
+    extracted = ensure_bundled_tools_extracted()
+    if extracted is not None:
+        candidates.extend([
+            extracted / "scrcpy-server",
+            extracted / "scrcpy-server.jar",
+        ])
+
+    for root in (get_executable_dir(), get_bundle_dir()):
+        plat_sub = "windows" if sys.platform == "win32" else "linux"
+        candidates.extend([
+            root / "vendor" / plat_sub / "scrcpy-server",
+            root / "vendor" / "scrcpy-server",
+            root / "scrcpy" / "scrcpy-server",
+            root / "scrcpy-server",
+            root / "scrcpy-server.jar",
+        ])
+
     which_scrcpy = shutil.which("scrcpy")
     if which_scrcpy:
         scrcpy_dir = Path(which_scrcpy).resolve().parent
@@ -73,13 +101,6 @@ def find_scrcpy_server(custom_path: str = "") -> Optional[str]:
             scrcpy_dir / "scrcpy-server",
             scrcpy_dir / "scrcpy-server.jar",
             scrcpy_dir.parent / "share" / "scrcpy" / "scrcpy-server",
-        ])
-
-    for root in (get_executable_dir(), get_bundle_dir()):
-        candidates.extend([
-            root / "scrcpy" / "scrcpy-server",
-            root / "scrcpy-server",
-            root / "scrcpy-server.jar",
         ])
 
     if sys.platform == "win32":
@@ -107,7 +128,7 @@ def find_scrcpy_server(custom_path: str = "") -> Optional[str]:
 
 
 def find_ffmpeg_executable(custom_path: str = "") -> Optional[str]:
-    """Locate the `ffmpeg` executable on Linux or Windows (including next to packaged .exe / AppImage)."""
+    """Locate the `ffmpeg` executable on Linux or Windows (fallback when PyAV is not installed)."""
     if custom_path:
         candidate = Path(custom_path).expanduser()
         if candidate.is_file():
@@ -117,12 +138,18 @@ def find_ffmpeg_executable(custom_path: str = "") -> Optional[str]:
     if which_ff:
         return which_ff
 
-    from src.config import get_bundle_dir, get_executable_dir
+    from src.config import ensure_bundled_tools_extracted, get_bundle_dir, get_executable_dir
 
     candidates: List[Path] = []
+    extracted = ensure_bundled_tools_extracted()
+    if extracted is not None:
+        candidates.append(extracted / ("ffmpeg.exe" if sys.platform == "win32" else "ffmpeg"))
+
     if sys.platform == "win32":
         for root in (get_executable_dir(), get_bundle_dir()):
             candidates.extend([
+                root / "vendor" / "windows" / "ffmpeg.exe",
+                root / "vendor" / "ffmpeg.exe",
                 root / "ffmpeg" / "bin" / "ffmpeg.exe",
                 root / "ffmpeg.exe",
             ])
@@ -130,6 +157,8 @@ def find_ffmpeg_executable(custom_path: str = "") -> Optional[str]:
     else:
         for root in (get_executable_dir(), get_bundle_dir()):
             candidates.extend([
+                root / "vendor" / "linux" / "ffmpeg",
+                root / "vendor" / "ffmpeg",
                 root / "ffmpeg" / "ffmpeg",
                 root / "ffmpeg",
             ])
@@ -323,6 +352,48 @@ def _find_free_local_port() -> int:
         return int(s.getsockname()[1])
 
 
+class PyAvH264Decoder:
+    """In-process zero-subprocess H.264 decoder powered by PyAV (bundled FFmpeg libavcodec)."""
+
+    def __init__(self) -> None:
+        import av  # type: ignore[import-not-found]
+
+        self._av = av
+        self._codec = self._create_codec()
+        self._pending_config: bytes = b""
+
+    def _create_codec(self):
+        codec = self._av.CodecContext.create("h264", "r")
+        codec.thread_count = 1
+        return codec
+
+    def reset(self) -> None:
+        self._codec = self._create_codec()
+        self._pending_config = b""
+
+    def feed_config(self, config_packet: bytes) -> None:
+        self._pending_config = config_packet
+
+    def decode_frame(self, frame_packet: bytes) -> List[Image.Image]:
+        payload = self._pending_config + frame_packet if self._pending_config else frame_packet
+        self._pending_config = b""
+        try:
+            av_pkt = self._av.Packet(payload)
+            frames = self._codec.decode(av_pkt)
+        except Exception:
+            return []
+        images: List[Image.Image] = []
+        for frame in frames:
+            try:
+                img = frame.to_image()
+                if img.mode != "RGB":
+                    img = img.convert("RGB")
+                images.append(img)
+            except Exception:
+                continue
+        return images
+
+
 class ScrcpySession:
     """Manages one live scrcpy-server session (H.264 video stream + binary touch control)."""
 
@@ -334,12 +405,13 @@ class ScrcpySession:
         adb_client: AdbClient,
         serial: str,
         server_path: str,
-        ffmpeg_path: str,
+        ffmpeg_path: Optional[str],
         on_frame: Callable[[Image.Image, float], None],
         on_closed: Optional[Callable[[str], None]] = None,
         max_size: int = 960,
         max_fps: int = 30,
         bit_rate: int = 4_000_000,
+        prefer_pyav: bool = True,
     ) -> None:
         self._adb = adb_client
         self.serial = serial
@@ -350,6 +422,11 @@ class ScrcpySession:
         self._max_size = max(320, int(max_size))
         self._max_fps = max(5, min(60, int(max_fps)))
         self._bit_rate = max(500_000, int(bit_rate))
+
+        self._use_pyav = bool(prefer_pyav and is_pyav_available())
+        self._pyav_decoder: Optional[PyAvH264Decoder] = None
+        if not self._use_pyav and not self._ffmpeg_path:
+            raise AdbError("Neither PyAV nor FFmpeg is available to decode H.264 video.")
 
         self._local_port: Optional[int] = None
         self._server_proc: Optional[subprocess.Popen] = None
@@ -371,6 +448,10 @@ class ScrcpySession:
         self._running = False
         self._video_thread: Optional[threading.Thread] = None
         self._ctrl_drain_thread: Optional[threading.Thread] = None
+
+    @property
+    def decoder_name(self) -> str:
+        return "PyAV" if self._use_pyav else "FFmpeg"
 
     @property
     def is_running(self) -> bool:
@@ -595,6 +676,8 @@ class ScrcpySession:
                 break
 
     def _start_ffmpeg(self) -> subprocess.Popen:
+        if not self._ffmpeg_path:
+            raise AdbError("FFmpeg executable is unavailable.")
         cmd = [
             self._ffmpeg_path,
             "-hide_banner",
@@ -683,6 +766,9 @@ class ScrcpySession:
         close_reason = ""
         sock = self._video_sock
         try:
+            if self._use_pyav:
+                self._pyav_decoder = PyAvH264Decoder()
+
             while not self._stop_event.is_set() and sock is not None:
                 hdr = _recv_exact(sock, 12, self._stop_event)
                 if hdr is None:
@@ -699,13 +785,32 @@ class ScrcpySession:
                     break
 
                 sps, has_slice = inspect_h264_packet(packet)
+                rotated = sps is not None and self._last_sps is not None and sps != self._last_sps
                 if sps is not None:
-                    if self._last_sps is not None and sps != self._last_sps:
-                        # Orientation / resolution changed: respawn ffmpeg cleanly
-                        self._stop_ffmpeg()
                     self._last_sps = sps
                     if not has_slice:
                         self._last_config = packet
+
+                if self._use_pyav and self._pyav_decoder is not None:
+                    if rotated:
+                        self._pyav_decoder.reset()
+                    if not has_slice:
+                        self._pyav_decoder.feed_config(packet)
+                        continue
+                    t0 = time.perf_counter()
+                    for img in self._pyav_decoder.decode_frame(packet):
+                        decode_ms = max(0.3, (time.perf_counter() - t0) * 1000.0)
+                        with self._size_lock:
+                            self._video_size = img.size
+                        try:
+                            self._on_frame(img, decode_ms)
+                        except Exception:
+                            pass
+                    continue
+
+                # FFmpeg CLI pipe fallback
+                if rotated:
+                    self._stop_ffmpeg()
 
                 payload = packet + H264_AUD_NAL if has_slice else packet
                 if has_slice:
@@ -717,6 +822,7 @@ class ScrcpySession:
         finally:
             was_running = self._running
             self._running = False
+            self._pyav_decoder = None
             self._stop_ffmpeg()
             if was_running and not self._stop_event.is_set() and self._on_closed:
                 try:
