@@ -19,15 +19,27 @@ from src.core.models import (
     MACRO_MODE_SCRIPTED,
     MATCH_SOURCE_REFERENCE,
     MATCH_SOURCE_STATIC,
+    OCR_MODE_NUMBER,
+    OCR_MODE_STRING,
     ROI,
     STEP_DELAY,
     STEP_IF_ELSE,
+    STEP_IF_OCR,
+    STEP_STOP_MACRO,
     STEP_TAP,
     STEP_WAIT_AND_TAP,
     STEP_WHILE,
     Macro,
     RecordedStep,
     ScriptStep,
+)
+from src.core.ocr import (
+    NUMBER_OPERATORS,
+    STRING_OPERATORS,
+    evaluate_ocr_condition,
+    get_ocr_backend,
+    parse_ocr_number,
+    read_region_text,
 )
 from src.core.storage import MacroStorage
 from src.ui.theme import COLORS, FONTS
@@ -40,6 +52,13 @@ MATCH_SOURCE_LABELS = [
 ]
 MATCH_LABEL_TO_SOURCE = {label: val for label, val in MATCH_SOURCE_LABELS}
 MATCH_SOURCE_TO_LABEL = {val: label for label, val in MATCH_SOURCE_LABELS}
+
+OCR_MODE_LABELS = [
+    ("Number", OCR_MODE_NUMBER),
+    ("String", OCR_MODE_STRING),
+]
+OCR_LABEL_TO_MODE = {label: val for label, val in OCR_MODE_LABELS}
+OCR_MODE_TO_LABEL = {val: label for label, val in OCR_MODE_LABELS}
 
 
 class CreatorTab(tk.Frame):
@@ -90,6 +109,10 @@ class CreatorTab(tk.Frame):
         self._hold_duration_var = tk.StringVar(value="0.0")
         self._max_iter_var = tk.StringVar(value="0")
         self._match_source_var = tk.StringVar(value=MATCH_SOURCE_TO_LABEL[MATCH_SOURCE_REFERENCE])
+        self._ocr_mode_var = tk.StringVar(value=OCR_MODE_TO_LABEL[OCR_MODE_NUMBER])
+        self._ocr_op_var = tk.StringVar(value=">=")
+        self._ocr_target_var = tk.StringVar(value="")
+        self._ocr_case_var = tk.BooleanVar(value=False)
         self._delay_sec_var = tk.StringVar(value="1.0")
         self._match_test_var = tk.StringVar(value="")
         self._coords_var = tk.StringVar(value="Tap: not placed")
@@ -329,6 +352,21 @@ class CreatorTab(tk.Frame):
                             "Missing Screenshot",
                             f"Step '{step.name}' requires a reference screenshot.\n\n"
                             "Select that step and click 'Capture Screenshot' first.",
+                            parent=self,
+                        )
+                        return
+                if step.step_type == STEP_IF_OCR:
+                    if not step.ocr_target.strip():
+                        messagebox.showwarning(
+                            "Missing OCR Target",
+                            f"Step '{step.name}' needs a target value to compare against.",
+                            parent=self,
+                        )
+                        return
+                    if step.ocr_mode == OCR_MODE_NUMBER and parse_ocr_number(step.ocr_target) is None:
+                        messagebox.showwarning(
+                            "Invalid OCR Target Number",
+                            f"Step '{step.name}' is set to Number mode, but '{step.ocr_target}' is not a valid number.",
                             parent=self,
                         )
                         return
@@ -786,7 +824,7 @@ class CreatorTab(tk.Frame):
             highlightthickness=1,
             padx=10,
             pady=10,
-            width=385,
+            width=395,
         )
         left.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
         left.pack_propagate(False)
@@ -809,7 +847,7 @@ class CreatorTab(tk.Frame):
             anchor="w",
         ).pack(fill=tk.X, pady=(2, 8))
 
-        # Add buttons (Row 1: Wait & Tap + If / Else, Row 2: While Loop + If Held, Row 3: Simple & reorder/delete)
+        # Add buttons (Row 1: Wait & Tap + If / Else, Row 2: If Held + If OCR + While, Row 3: Simple + Stop + Reorder/Delete)
         add_row1 = tk.Frame(left, bg=COLORS["surface"])
         add_row1.pack(fill=tk.X, pady=(0, 5))
         ttk.Button(
@@ -829,22 +867,28 @@ class CreatorTab(tk.Frame):
         add_row2.pack(fill=tk.X, pady=(0, 5))
         ttk.Button(
             add_row2,
-            text="+ While Loop",
-            style="Small.TButton",
-            command=lambda: self._add_script_step(STEP_WHILE),
-        ).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 5))
-        ttk.Button(
-            add_row2,
             text="+ If Held",
             style="Small.TButton",
             command=lambda: self._add_script_step(STEP_IF_ELSE, preset_hold=True),
+        ).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 4))
+        ttk.Button(
+            add_row2,
+            text="+ If OCR",
+            style="Small.TButton",
+            command=lambda: self._add_script_step(STEP_IF_OCR),
+        ).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 4))
+        ttk.Button(
+            add_row2,
+            text="+ While",
+            style="Small.TButton",
+            command=lambda: self._add_script_step(STEP_WHILE),
         ).pack(side=tk.LEFT, fill=tk.X, expand=True)
 
         add_row3 = tk.Frame(left, bg=COLORS["surface"])
         add_row3.pack(fill=tk.X, pady=(0, 8))
         ttk.Button(
             add_row3,
-            text="+ Direct Tap",
+            text="+ Tap",
             style="Small.TButton",
             command=lambda: self._add_script_step(STEP_TAP),
         ).pack(side=tk.LEFT, padx=(0, 4))
@@ -853,6 +897,12 @@ class CreatorTab(tk.Frame):
             text="+ Delay",
             style="Small.TButton",
             command=lambda: self._add_script_step(STEP_DELAY),
+        ).pack(side=tk.LEFT, padx=(0, 4))
+        ttk.Button(
+            add_row3,
+            text="+ Stop",
+            style="Small.TButton",
+            command=lambda: self._add_script_step(STEP_STOP_MACRO),
         ).pack(side=tk.LEFT, padx=(0, 4))
         ttk.Button(
             add_row3,
@@ -888,12 +938,13 @@ class CreatorTab(tk.Frame):
         )
         self._script_tree.heading("#0", text="Step / Branch")
         self._script_tree.heading("detail", text="Condition / Target")
-        self._script_tree.column("#0", width=215, stretch=True)
-        self._script_tree.column("detail", width=130, anchor="e")
+        self._script_tree.column("#0", width=220, stretch=True)
+        self._script_tree.column("detail", width=135, anchor="e")
 
         self._script_tree.tag_configure("branch_if", foreground=COLORS["success"])
         self._script_tree.tag_configure("branch_else", foreground=COLORS["warning"])
         self._script_tree.tag_configure("branch_while", foreground=COLORS["roi"])
+        self._script_tree.tag_configure("stop_step", foreground=COLORS["danger_hover"])
         self._script_tree.tag_configure("missing_img", foreground=COLORS["danger"])
 
         sc_scroll = ttk.Scrollbar(tree_wrap, orient=tk.VERTICAL, command=self._script_tree.yview)
@@ -1232,6 +1283,92 @@ class CreatorTab(tk.Frame):
         sp_dl.pack(side=tk.LEFT)
         sp_dl.bind("<FocusOut>", lambda _e: self._apply_inspector_fields())
 
+        # Stop Macro row
+        self._stop_row = tk.Frame(self._dyn_params, bg=COLORS["surface_alt"])
+        tk.Label(
+            self._stop_row,
+            text="Immediately stops the entire macro (including infinite or remaining loops) and marks the run Completed.",
+            bg=COLORS["surface_alt"],
+            fg=COLORS["danger_hover"],
+            font=FONTS["small"],
+            anchor="w",
+        ).pack(fill=tk.X)
+
+        # If OCR Region panel (2 neat rows)
+        self._ocr_panel = tk.Frame(self._dyn_params, bg=COLORS["surface_alt"])
+
+        ocr_row1 = tk.Frame(self._ocr_panel, bg=COLORS["surface_alt"])
+        ocr_row1.pack(fill=tk.X, pady=(0, 6))
+
+        tk.Label(ocr_row1, text="Read as:", bg=COLORS["surface_alt"], fg=COLORS["text"], font=FONTS["small"]).pack(
+            side=tk.LEFT, padx=(0, 4)
+        )
+        self._ocr_mode_combo = ttk.Combobox(
+            ocr_row1,
+            textvariable=self._ocr_mode_var,
+            values=[label for label, _ in OCR_MODE_LABELS],
+            state="readonly",
+            width=9,
+        )
+        self._ocr_mode_combo.pack(side=tk.LEFT, padx=(0, 10))
+        self._ocr_mode_combo.bind("<<ComboboxSelected>>", self._on_ocr_mode_changed)
+
+        tk.Label(ocr_row1, text="Compare:", bg=COLORS["surface_alt"], fg=COLORS["text"], font=FONTS["small"]).pack(
+            side=tk.LEFT, padx=(0, 4)
+        )
+        self._ocr_op_combo = ttk.Combobox(
+            ocr_row1,
+            textvariable=self._ocr_op_var,
+            values=list(NUMBER_OPERATORS),
+            state="readonly",
+            width=12,
+        )
+        self._ocr_op_combo.pack(side=tk.LEFT, padx=(0, 10))
+        self._ocr_op_combo.bind("<<ComboboxSelected>>", lambda _e: self._apply_inspector_fields())
+
+        tk.Label(ocr_row1, text="Target:", bg=COLORS["surface_alt"], fg=COLORS["text"], font=FONTS["small"]).pack(
+            side=tk.LEFT, padx=(0, 4)
+        )
+        self._ocr_target_entry = ttk.Entry(ocr_row1, textvariable=self._ocr_target_var, width=18)
+        self._ocr_target_entry.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        self._ocr_target_entry.bind("<FocusOut>", lambda _e: self._apply_inspector_fields())
+        self._ocr_target_entry.bind("<KeyRelease>", lambda _e: self._apply_inspector_fields())
+        self._ocr_target_entry.bind("<Return>", lambda _e: self._apply_inspector_fields())
+
+        ocr_row2 = tk.Frame(self._ocr_panel, bg=COLORS["surface_alt"])
+        ocr_row2.pack(fill=tk.X)
+
+        tk.Label(ocr_row2, text="Check Timeout (s):", bg=COLORS["surface_alt"], fg=COLORS["text"], font=FONTS["small"]).pack(
+            side=tk.LEFT, padx=(0, 4)
+        )
+        sp_ocr_chk = ttk.Spinbox(
+            ocr_row2,
+            from_=0.0,
+            to=120.0,
+            increment=0.5,
+            textvariable=self._check_timeout_var,
+            width=5,
+            command=self._apply_inspector_fields,
+        )
+        sp_ocr_chk.pack(side=tk.LEFT, padx=(0, 12))
+        sp_ocr_chk.bind("<FocusOut>", lambda _e: self._apply_inspector_fields())
+        sp_ocr_chk.bind("<Return>", lambda _e: self._apply_inspector_fields())
+
+        self._ocr_case_cb = ttk.Checkbutton(
+            ocr_row2,
+            text="Case Sensitive",
+            variable=self._ocr_case_var,
+            style="CardAlt.TCheckbutton",
+            command=self._apply_inspector_fields,
+        )
+
+        ttk.Button(
+            ocr_row2,
+            text="+ Add Stop Macro to IF",
+            style="Small.TButton",
+            command=self._quick_add_stop_to_if,
+        ).pack(side=tk.RIGHT)
+
         self._populate_inspector(None)
 
     def _step_badge(self, step: ScriptStep) -> str:
@@ -1241,9 +1378,11 @@ class CreatorTab(tk.Frame):
             return "[IF / ELSE]"
         mapping = {
             STEP_WAIT_AND_TAP: "[WAIT & TAP]",
+            STEP_IF_OCR: "[IF OCR]",
             STEP_WHILE: "[WHILE]",
             STEP_TAP: "[TAP]",
             STEP_DELAY: "[DELAY]",
+            STEP_STOP_MACRO: "[STOP MACRO]",
         }
         return mapping.get(step.step_type, "[STEP]")
 
@@ -1269,10 +1408,18 @@ class CreatorTab(tk.Frame):
             if step.hold_duration > 0.0:
                 return f"hold {step.hold_duration:.1f}s | >={step.threshold * 100:.0f}%"
             return f">={step.threshold * 100:.0f}% | {step.check_timeout:.1f}s"
+        if step.step_type == STEP_IF_OCR:
+            target = step.ocr_target.strip()
+            if not target:
+                return "Set target!"
+            prefix = "num" if step.ocr_mode == OCR_MODE_NUMBER else "str"
+            return f"{prefix} {step.ocr_operator} {target}"
         if step.step_type == STEP_TAP:
             return f"({step.tap_x * 100:.0f}%,{step.tap_y * 100:.0f}%)"
         if step.step_type == STEP_DELAY:
             return f"{step.delay_seconds:.1f}s"
+        if step.step_type == STEP_STOP_MACRO:
+            return "stops macro"
         return ""
 
     def _refresh_script_tree(self, select_step_id: Optional[str] = None) -> None:
@@ -1291,6 +1438,10 @@ class CreatorTab(tk.Frame):
                     )
                     if not has_img:
                         tags.append("missing_img")
+                elif step.step_type == STEP_IF_OCR and not step.ocr_target.strip():
+                    tags.append("missing_img")
+                elif step.step_type == STEP_STOP_MACRO:
+                    tags.append("stop_step")
 
                 iid = self._script_tree.insert(
                     parent_iid,
@@ -1304,7 +1455,7 @@ class CreatorTab(tk.Frame):
                 if select_step_id and step.id == select_step_id:
                     select_iid = iid
 
-                if step.step_type == STEP_IF_ELSE:
+                if step.step_type in (STEP_IF_ELSE, STEP_IF_OCR):
                     if_iid = self._script_tree.insert(
                         iid,
                         tk.END,
@@ -1400,13 +1551,15 @@ class CreatorTab(tk.Frame):
             default_names = {
                 STEP_WAIT_AND_TAP: f"Screen Tap #{count}",
                 STEP_IF_ELSE: f"Check Condition #{count}",
+                STEP_IF_OCR: f"If OCR Region #{count}",
                 STEP_WHILE: f"While Loop #{count}",
                 STEP_TAP: f"Direct Tap #{count}",
                 STEP_DELAY: f"Wait #{count}",
+                STEP_STOP_MACRO: "Stop Macro",
             }
             name = default_names.get(step_type, f"Step #{count}")
             hold_dur = 0.0
-            chk_timeout = self._config.default_check_timeout
+            chk_timeout = 1.5 if step_type == STEP_IF_OCR else self._config.default_check_timeout
 
         step = ScriptStep(
             step_type=step_type,
@@ -1423,7 +1576,19 @@ class CreatorTab(tk.Frame):
         else:
             target_list.append(step)
 
+        if step_type == STEP_IF_OCR:
+            self._script_tool_var.set("draw_roi")
+
         self._refresh_script_tree(select_step_id=step.id)
+
+    def _quick_add_stop_to_if(self) -> None:
+        if self._selected_step is None or self._selected_step.step_type not in (STEP_IF_ELSE, STEP_IF_OCR):
+            return
+        parent_step = self._selected_step
+        stop_step = ScriptStep(step_type=STEP_STOP_MACRO, name=f"Stop ({parent_step.name})")
+        parent_step.then_steps.append(stop_step)
+        self._refresh_script_tree(select_step_id=stop_step.id)
+        self._set_feedback(f"Added Stop Macro inside IF branch of '{parent_step.name}'.", COLORS["success"])
 
     def _quick_add_tap_to_branch(self) -> None:
         if self._selected_step is None or self._selected_step.step_type not in (STEP_IF_ELSE, STEP_WHILE):
@@ -1468,9 +1633,9 @@ class CreatorTab(tk.Frame):
         if not meta or meta[0] != "step":
             return
         _, step, parent_list, idx = meta
-        if step.step_type == STEP_IF_ELSE and (step.then_steps or step.else_steps):
+        if step.step_type in (STEP_IF_ELSE, STEP_IF_OCR) and (step.then_steps or step.else_steps):
             if not messagebox.askyesno(
-                "Delete If / Else Step",
+                "Delete Conditional Step",
                 f"Delete '{step.name}' and all steps inside its IF / ELSE branches?",
                 parent=self,
             ):
@@ -1501,8 +1666,12 @@ class CreatorTab(tk.Frame):
         self._wait_extras.pack_forget()
         self._cond_panel.pack_forget()
         self._while_max_wrap.pack_forget()
+        self._ocr_panel.pack_forget()
+        self._ocr_case_cb.pack_forget()
         self._tap_row.pack_forget()
         self._delay_row.pack_forget()
+        self._stop_row.pack_forget()
+        self._test_match_btn.configure(text="Test Match Live")
 
         if step is None:
             self._step_name_var.set("")
@@ -1513,7 +1682,7 @@ class CreatorTab(tk.Frame):
             self._script_canvas.set_roi(None)
             self._script_canvas.set_placeholder(
                 "No step selected",
-                "Add a Wait & Tap, If / Else, If Held, or While Loop step on the left to build your script.",
+                "Add a Wait & Tap, If / Else, If Held, If OCR, or While step on the left to build your script.",
             )
             self._capture_btn.configure(state=tk.DISABLED)
             self._test_match_btn.configure(state=tk.DISABLED)
@@ -1535,12 +1704,19 @@ class CreatorTab(tk.Frame):
         self._hold_duration_var.set(f"{step.hold_duration:.1f}")
         self._max_iter_var.set(str(step.max_iterations))
         self._match_source_var.set(MATCH_SOURCE_TO_LABEL.get(step.match_source, "Reference Screen"))
+        self._ocr_mode_var.set(OCR_MODE_TO_LABEL.get(step.ocr_mode, "Number"))
+        ops = list(NUMBER_OPERATORS if step.ocr_mode == OCR_MODE_NUMBER else STRING_OPERATORS)
+        self._ocr_op_combo.configure(values=ops)
+        self._ocr_op_var.set(step.ocr_operator if step.ocr_operator in ops else ops[0])
+        self._ocr_target_var.set(step.ocr_target)
+        self._ocr_case_var.set(step.ocr_case_sensitive)
         self._delay_sec_var.set(f"{step.delay_seconds:.1f}")
 
         img = self._storage.load_step_image(self._macro.id, step)
         self._script_canvas.set_image(img)
         is_cond = step.step_type in (STEP_IF_ELSE, STEP_WHILE)
-        self._script_canvas.set_roi(step.roi if step.step_type in (STEP_WAIT_AND_TAP, STEP_IF_ELSE, STEP_WHILE) else None)
+        has_roi = step.step_type in (STEP_WAIT_AND_TAP, STEP_IF_ELSE, STEP_IF_OCR, STEP_WHILE)
+        self._script_canvas.set_roi(step.roi if has_roi else None)
 
         if step.step_type == STEP_DELAY:
             self._script_canvas.set_primary_marker(None, None)
@@ -1555,6 +1731,37 @@ class CreatorTab(tk.Frame):
             self._coords_var.set("No tap")
             self._roi_status_var.set("")
             self._delay_row.pack(fill=tk.X)
+        elif step.step_type == STEP_STOP_MACRO:
+            self._script_canvas.set_primary_marker(None, None)
+            self._script_canvas.set_placeholder(
+                "Stop Macro Action",
+                "Place inside an IF or IF OCR branch to stop farming automatically once your target is reached.",
+            )
+            self._capture_btn.configure(state=tk.DISABLED)
+            self._test_match_btn.configure(state=tk.DISABLED)
+            self._test_tap_btn.configure(state=tk.DISABLED)
+            self._clear_roi_btn.configure(state=tk.DISABLED)
+            self._coords_var.set("Stops macro")
+            self._roi_status_var.set("")
+            self._stop_row.pack(fill=tk.X)
+        elif step.step_type == STEP_IF_OCR:
+            self._capture_btn.configure(state=tk.NORMAL)
+            self._test_match_btn.configure(text="Test OCR Live", state=tk.NORMAL)
+            self._test_tap_btn.configure(state=tk.DISABLED)
+            self._clear_roi_btn.configure(state=tk.NORMAL)
+            self._script_canvas.set_primary_marker(None, None)
+            self._coords_var.set(f"OCR: {get_ocr_backend()}")
+            self._update_roi_label(step)
+            if img is None:
+                self._script_canvas.set_placeholder(
+                    "If OCR Region — Capture a screenshot to draw the text/score region",
+                    "Click 'Capture Screenshot', select 'Draw Match Region (ROI)', drag a box around the score/text, "
+                    "then enter your target value below and click 'Test OCR Live'.",
+                )
+            self._ocr_panel.pack(fill=tk.X)
+            if step.ocr_mode == OCR_MODE_STRING:
+                self._ocr_case_cb.pack(side=tk.LEFT, padx=(0, 8))
+            self._script_tool_var.set("draw_roi")
         else:
             self._capture_btn.configure(state=tk.NORMAL)
             self._test_tap_btn.configure(state=tk.NORMAL)
@@ -1616,14 +1823,33 @@ class CreatorTab(tk.Frame):
             self._roi_status_var.set("Region: Full Screen")
 
     def _on_script_tool_changed(self) -> None:
-        if self._selected_step is None or self._selected_step.step_type == STEP_DELAY:
+        if self._selected_step is None or self._selected_step.step_type in (STEP_DELAY, STEP_STOP_MACRO):
             self._script_canvas.set_interaction_mode("none")
+            return
+        if self._selected_step.step_type == STEP_IF_OCR:
+            self._script_canvas.set_interaction_mode("draw_roi")
             return
         tool = self._script_tool_var.get()
         if tool == "draw_roi" and self._selected_step.step_type in (STEP_WAIT_AND_TAP, STEP_IF_ELSE, STEP_WHILE):
             self._script_canvas.set_interaction_mode("draw_roi")
         else:
             self._script_canvas.set_interaction_mode("pick_point")
+
+    def _on_ocr_mode_changed(self, _event: tk.Event) -> None:
+        if self._updating_inspector or self._selected_step is None:
+            return
+        mode = OCR_LABEL_TO_MODE.get(self._ocr_mode_var.get(), OCR_MODE_NUMBER)
+        self._selected_step.ocr_mode = mode
+        ops = list(NUMBER_OPERATORS if mode == OCR_MODE_NUMBER else STRING_OPERATORS)
+        self._ocr_op_combo.configure(values=ops)
+        if self._selected_step.ocr_operator not in ops:
+            self._selected_step.ocr_operator = ops[0]
+            self._ocr_op_var.set(ops[0])
+        if mode == OCR_MODE_STRING:
+            self._ocr_case_cb.pack(side=tk.LEFT, padx=(0, 8))
+        else:
+            self._ocr_case_cb.pack_forget()
+        self._update_selected_tree_row()
 
     def _on_match_source_changed(self, _event: tk.Event) -> None:
         if self._updating_inspector or self._selected_step is None:
@@ -1676,6 +1902,11 @@ class CreatorTab(tk.Frame):
             step.delay_seconds = max(0.0, float(self._delay_sec_var.get()))
         except ValueError:
             pass
+        if step.step_type == STEP_IF_OCR:
+            step.ocr_mode = OCR_LABEL_TO_MODE.get(self._ocr_mode_var.get(), OCR_MODE_NUMBER)
+            step.ocr_operator = self._ocr_op_var.get() or (">=" if step.ocr_mode == OCR_MODE_NUMBER else "contains")
+            step.ocr_target = self._ocr_target_var.get()
+            step.ocr_case_sensitive = bool(self._ocr_case_var.get())
         self._update_selected_tree_row()
 
     def _update_selected_tree_row(self) -> None:
@@ -1694,7 +1925,7 @@ class CreatorTab(tk.Frame):
 
     def _capture_step_screenshot(self) -> None:
         step = self._selected_step
-        if step is None or step.step_type == STEP_DELAY:
+        if step is None or step.step_type in (STEP_DELAY, STEP_STOP_MACRO):
             return
         if not self._get_serial():
             messagebox.showwarning("No Device", "No Android device connected.", parent=self)
@@ -1744,7 +1975,10 @@ class CreatorTab(tk.Frame):
             return
         self._selected_step.roi = roi
         self._update_roi_label(self._selected_step)
-        self._match_test_var.set("Custom match region updated. Click 'Test Match Live' to verify.")
+        if self._selected_step.step_type == STEP_IF_OCR:
+            self._match_test_var.set("OCR region updated. Click 'Test OCR Live' to check the reading.")
+        else:
+            self._match_test_var.set("Custom match region updated. Click 'Test Match Live' to verify.")
 
     def _clear_step_roi(self) -> None:
         if self._selected_step is None:
@@ -1756,6 +1990,10 @@ class CreatorTab(tk.Frame):
     def _test_step_match_live(self) -> None:
         step = self._selected_step
         if step is None:
+            return
+        if step.step_type == STEP_IF_OCR:
+            self._apply_inspector_fields()
+            self._test_ocr_step(step)
             return
         ref_img = self._storage.load_step_image(self._macro.id, step)
         if ref_img is None:
@@ -1776,10 +2014,58 @@ class CreatorTab(tk.Frame):
         )
         self._match_test_label.configure(fg=COLORS["success"] if matched else COLORS["danger"])
 
+    def _test_ocr_step(self, step: ScriptStep) -> None:
+        frame = self._stream.get_latest_frame()
+        source_label = "live screen"
+        target_img = frame.image if frame is not None else self._storage.load_step_image(self._macro.id, step)
+        if frame is None and target_img is not None:
+            source_label = "captured screenshot"
+        if target_img is None:
+            self._match_test_var.set("No live frame or captured screenshot available to run OCR.")
+            self._match_test_label.configure(fg=COLORS["warning"])
+            return
+
+        self._test_match_btn.configure(state=tk.DISABLED, text="Reading...")
+        self._match_test_var.set(f"Running OCR on {source_label}...")
+        self._match_test_label.configure(fg=COLORS["primary_hover"])
+
+        roi = step.roi
+        mode = step.ocr_mode
+        op = step.ocr_operator
+        target = step.ocr_target
+        case_sens = step.ocr_case_sensitive
+
+        def _worker() -> None:
+            try:
+                raw_text = read_region_text(target_img, roi=roi, numeric_hint=(mode == OCR_MODE_NUMBER))
+                if target.strip():
+                    matched, detail = evaluate_ocr_condition(raw_text, mode, op, target, case_sens)
+                    verdict = "MATCH" if matched else "NO MATCH"
+                    msg = f"OCR ({source_label}): \"{raw_text}\"  ->  {detail}  ->  {verdict}"
+                    color = COLORS["success"] if matched else COLORS["danger"]
+                else:
+                    msg = f"OCR ({source_label}): \"{raw_text or '<empty>'}\"  (set a Target to compare)"
+                    color = COLORS["primary_hover"]
+            except Exception as exc:
+                msg = f"OCR error: {exc}"
+                color = COLORS["danger"]
+
+            def _apply() -> None:
+                if not self.winfo_exists():
+                    return
+                if self._selected_step is not None and self._selected_step.step_type == STEP_IF_OCR:
+                    self._test_match_btn.configure(state=tk.NORMAL, text="Test OCR Live")
+                self._match_test_var.set(msg)
+                self._match_test_label.configure(fg=color)
+
+            self.after(0, _apply)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
     def _test_script_tap(self) -> None:
         serial = self._get_serial()
         step = self._selected_step
-        if not serial or step is None or step.step_type == STEP_DELAY:
+        if not serial or step is None or step.step_type in (STEP_DELAY, STEP_STOP_MACRO, STEP_IF_OCR):
             return
         frame = self._stream.get_latest_frame()
         if frame is not None:

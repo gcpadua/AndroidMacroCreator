@@ -16,7 +16,9 @@ A cross-platform (Linux & Windows) Python + Tkinter desktop application to autom
   2. **Scripted Builder (Screen Match, If / Else, If Held & While Loops)**: Capture reference screenshots from your phone, click the target tap location, optionally draw a custom Match Region (ROI), adjust the similarity threshold, test similarity live against the current phone screen, and structure logic with:
      - **Wait & Tap**: Waits for a matching screen and taps the chosen target.
      - **If / Else** & **If Held**: Conditional branches supporting both instant matching and **Hold (s)** duration (either verifying a reference screen stays matched continuously for N seconds, or **Screen Unchanged / Static** mode to detect when animations stop at the end of a battle).
+     - **If OCR Region**: Reads text or numbers from a custom drawn screen region (ROI), parses numbers (including `50,000`, `12.5K`, `1.2M`) or compares strings (`contains`, `equals`, etc.), and branches into `IF` / `ELSE` — with a **Test OCR Live** button right in the editor.
      - **While Loop**: Enters when its condition matches (like an `If`), executes its loop body, and re-checks the condition at the end to repeat or continue to the next step (with optional max-iteration cap and hold duration).
+     - **Stop Macro**: Cleanly stops the entire macro (including infinite or remaining loops) and marks the run **Completed** — ideal inside an **If OCR** branch to stop farming automatically once a target score is reached.
 - **Tab 2 — Run Macros**
   - Left side: Saved macro list with **Infinite Loop (`∞`)** or **Repeat N times** controls.
   - Right side: Live phone screen preview (with optional Last Tap / Next Tap overlays) and a bottom **Timeline Bar** displaying **Last Tap**, live match/wait progress, **Next Tap**, and **Pause / Resume** + **Stop** buttons.
@@ -34,6 +36,7 @@ Every release build bundles:
 - **ADB** (`adb.exe` + USB DLLs on Windows / `adb` on Linux)
 - **`scrcpy-server`** (hardware H.264 streaming & instant binary touch control)
 - **Built-in FFmpeg H.264 decoder (`PyAV` / `libavcodec`)** in-process (zero external `ffmpeg` binary required)
+- **Built-in OCR engine (`RapidOCR` / ONNX PP-OCRv4)** in-process for **If OCR Region** (zero external `tesseract` required; falls back to system `tesseract` when running from source)
 
 ---
 

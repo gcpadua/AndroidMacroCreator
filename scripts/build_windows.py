@@ -85,7 +85,13 @@ def main() -> None:
         f"--add-data={PROJECT_ROOT / 'assets'}{add_data_sep}assets",
         "--hidden-import=PIL._tkinter_finder",
         "--hidden-import=PIL.ImageTk",
+        "--hidden-import=cv2",
+        "--hidden-import=shapely",
+        "--hidden-import=pyclipper",
+        "--hidden-import=yaml",
         "--collect-all=av",
+        "--collect-all=rapidocr_onnxruntime",
+        "--collect-all=onnxruntime",
         "--collect-submodules=src",
     ]
     if vendor_dir.is_dir():

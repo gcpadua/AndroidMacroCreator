@@ -11,6 +11,8 @@ Push-Location $RepoRoot
 try {
     python -m pip install --upgrade pip
     python -m pip install -r requirements-build.txt
+    python -m pip uninstall -y opencv-python 2>$null
+    python -m pip install --force-reinstall --no-deps opencv-python-headless
 
     if ($Version -ne "") {
         python scripts/build_windows.py --clean --version $Version

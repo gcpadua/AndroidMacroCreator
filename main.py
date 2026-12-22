@@ -49,6 +49,24 @@ def _check_dependencies(out_path: str = "") -> int:
     ffmpeg_path = find_ffmpeg_executable()
     decoder = "pyav" if pyav_ok else ("ffmpeg" if ffmpeg_path else "none")
 
+    from PIL import Image, ImageDraw, ImageFont
+    from src.core.ocr import get_ocr_backend, parse_ocr_number, read_region_text
+
+    ocr_backend = get_ocr_backend()
+    ocr_test_read = ""
+    ocr_ok = False
+    if ocr_backend != "none":
+        try:
+            test_img = Image.new("RGB", (240, 80), (18, 22, 36))
+            draw = ImageDraw.Draw(test_img)
+            font = ImageFont.load_default(size=40)
+            draw.text((30, 18), "12345", fill=(255, 255, 255), font=font)
+            ocr_test_read = read_region_text(test_img, numeric_hint=True)
+            ocr_ok = parse_ocr_number(ocr_test_read) == 12345.0
+        except Exception as exc:
+            ocr_test_read = f"ERROR: {exc}"
+            ocr_ok = False
+
     report = {
         "version": __version__,
         "packaged": is_packaged(),
@@ -59,12 +77,16 @@ def _check_dependencies(out_path: str = "") -> int:
         "scrcpy_server_version": scrcpy_version,
         "h264_decoder": decoder,
         "ffmpeg_path": ffmpeg_path,
+        "ocr_backend": ocr_backend,
+        "ocr_test_read": ocr_test_read,
+        "ocr_ok": ocr_ok,
         "plug_and_play_ready": bool(
             adb.adb_path
             and scrcpy_server
             and scrcpy_version
             and not scrcpy_version.startswith("ERROR:")
             and decoder != "none"
+            and ocr_ok
         ),
     }
     payload = json.dumps(report, indent=2)

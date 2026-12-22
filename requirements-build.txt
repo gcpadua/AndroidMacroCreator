@@ -1,3 +1,5 @@
 -r requirements.txt
 av>=13.0.0
+rapidocr-onnxruntime>=1.4.0
+opencv-python-headless>=4.9.0
 pyinstaller>=6.10.0

@@ -48,7 +48,13 @@ mkdir -p "${APPDIR}/usr/bin" "${APPDIR}/usr/share/applications" "${APPDIR}/usr/s
     --add-data "${REPO_ROOT}/vendor/linux:vendor" \
     --hidden-import PIL._tkinter_finder \
     --hidden-import PIL.ImageTk \
+    --hidden-import cv2 \
+    --hidden-import shapely \
+    --hidden-import pyclipper \
+    --hidden-import yaml \
     --collect-all av \
+    --collect-all rapidocr_onnxruntime \
+    --collect-all onnxruntime \
     --collect-submodules src \
     "${REPO_ROOT}/main.py"
 
