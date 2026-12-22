@@ -1,13 +1,13 @@
 # Android Macro Creator
 
-A cross-platform (Linux & Windows) Python + Tkinter desktop application to automate repetitive farming in Android games via **ADB** — no `scrcpy` or root access required.
+A cross-platform (Linux & Windows) Python + Tkinter desktop application to automate repetitive farming in Android games via **ADB** with optional **scrcpy + FFmpeg** low-latency hardware streaming (~30 FPS video and ~10–30 ms touch injection).
 
 ## Features
 
-- **Pure ADB Integration (Linux & Windows)**
-  - Streams your phone screen via `adb exec-out screencap` (automatically benchmarking raw framebuffer vs. PNG per device for fastest refresh, with automatic fallback).
-  - Sends taps, swipes, and key events over standard ADB (`adb shell input`).
-  - Automatically discovers `adb` / `adb.exe` on `PATH` and common Android SDK folders, or lets you pick a custom `adb` executable path.
+- **Ultra-Low-Latency Streaming & Touch Control (Linux & Windows)**
+  - **Primary Engine (`scrcpy-server` + `ffmpeg`)**: Automatically pushes `scrcpy-server` over ADB (auto-detecting any scrcpy 2.x–5.x version), streams hardware-encoded H.264 video at up to 30 FPS directly inside Tkinter (with seamless portrait/landscape rotation), and injects taps, swipes, and key events over scrcpy's persistent binary control socket (~10–30 ms latency).
+  - **Automatic Pure-ADB Fallback**: If `scrcpy` or `ffmpeg` is not installed, seamlessly falls back to pure ADB (`adb exec-out screencap` + `adb shell input`).
+  - Automatically discovers `adb`, `scrcpy-server`, and `ffmpeg` on `PATH` and common installation directories on both Linux and Windows.
 - **Automatic Waiting-for-Device Screen**
   - Detects when ADB is missing, no device is plugged in, a device is `unauthorized` (waiting for you to tap **Allow** on the phone), or `offline`.
   - Displays a step-by-step USB Debugging setup guide and automatically opens the workspace as soon as an authorized phone connects.
@@ -24,6 +24,7 @@ A cross-platform (Linux & Windows) Python + Tkinter desktop application to autom
 
 - **Python 3.10+** (with Tkinter enabled)
 - **ADB** (Android Platform Tools)
+- **scrcpy** (provides `scrcpy-server`) and **FFmpeg** — *strongly recommended* for low-latency (~30 FPS) streaming and instant touch injection (automatic pure-ADB fallback works without them)
 - Python packages:
   - `Pillow`
   - `numpy`
@@ -32,19 +33,19 @@ A cross-platform (Linux & Windows) Python + Tkinter desktop application to autom
 
 ## Installation
 
-### 1. Install ADB
+### 1. Install ADB, scrcpy, and FFmpeg
 
 - **Linux (Debian / Ubuntu):**
   ```bash
-  sudo apt install adb python3-tk
+  sudo apt install adb scrcpy ffmpeg python3-tk
   ```
 - **Linux (Arch / CachyOS):**
   ```bash
-  sudo pacman -S android-tools tk
+  sudo pacman -S android-tools scrcpy ffmpeg tk
   ```
 - **Windows:**
-  1. Download [Android SDK Platform Tools](https://developer.android.com/tools/releases/platform-tools) and extract it (e.g. `C:\platform-tools`).
-  2. Add that folder to your system `PATH` (or select `adb.exe` using the **Browse ADB Executable...** button inside the app).
+  1. Download the official [scrcpy Windows release](https://github.com/Genymobile/scrcpy/releases) (it bundles `adb.exe`, `scrcpy.exe`, and `scrcpy-server` together!) and extract it to e.g. `C:\scrcpy` (or add it to your `PATH`).
+  2. Download [FFmpeg for Windows](https://www.gyan.dev/ffmpeg/builds/) and add its `bin` folder (containing `ffmpeg.exe`) to your `PATH` (or place `ffmpeg.exe` in `C:\ffmpeg\bin\`).
   3. Install your phone manufacturer's USB driver if Windows does not recognize the device.
 
 ### 2. Install Python Dependencies
@@ -64,6 +65,8 @@ python main.py
 ```
 
 *(On Linux, use `python3 main.py` if `python` is not aliased.)*
+
+In the top bar you will see a green **`● scrcpy H.264 (30 FPS)`** badge when low-latency mode is active, or an amber **`● ADB Fallback`** badge if running without `scrcpy`/`ffmpeg`.
 
 ---
 
@@ -85,7 +88,8 @@ AndroidMacroCreator/
 │   ├── config.py                # Cross-platform config persistence
 │   ├── adb/
 │   │   ├── client.py            # Cross-platform ADB CLI wrapper & screencap decoders
-│   │   └── stream.py            # Background ScreenStream & async InputDispatcher
+│   │   ├── scrcpy.py            # Low-latency scrcpy-server H.264 stream & binary touch socket
+│   │   └── stream.py            # ScreenStream (scrcpy + ADB fallback) & async InputDispatcher
 │   ├── core/
 │   │   ├── models.py            # Macro, RecordedStep, ScriptStep (with If-Else), ROI
 │   │   ├── matcher.py           # Pure NumPy visual similarity engine (MAD + block SSIM)
@@ -96,9 +100,9 @@ AndroidMacroCreator/
 │       ├── connection_view.py   # Waiting-for-device screen & step-by-step ADB guide
 │       ├── creator_tab.py       # Tab 1: Live Recorder + Scripted If-Else Builder
 │       ├── runner_tab.py        # Tab 2: Macro Runner + Live Screen + Timeline Bar
-│       ├── app.py               # Main application window & device monitor
+│       ├── app.py               # Main application window, device monitor, 30 FPS UI loop
 │       └── widgets/
-│           ├── screen_canvas.py # Aspect-ratio phone canvas (tap/swipe/ROI/overlays)
+│           ├── screen_canvas.py # Flicker-free aspect-ratio phone canvas (tap/swipe/ROI/overlays)
 │           └── timeline_bar.py  # Last Tap / Progress / Next Tap + Pause & Stop bar
 └── tests/                       # Automated unit test suite
 ```

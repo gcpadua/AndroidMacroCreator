@@ -19,6 +19,16 @@ from src.ui.runner_tab import RunnerTab
 from src.ui.theme import COLORS, FONTS, apply_dark_theme
 
 
+CAPTURE_MODE_OPTIONS = [
+    ("scrcpy (Low Latency)", "scrcpy"),
+    ("ADB Auto (Fallback)", "adb_auto"),
+    ("ADB PNG", "png"),
+    ("ADB Raw", "raw"),
+]
+CAPTURE_LABEL_TO_MODE = {label: mode for label, mode in CAPTURE_MODE_OPTIONS}
+CAPTURE_MODE_TO_LABEL = {mode: label for label, mode in CAPTURE_MODE_OPTIONS}
+
+
 class AndroidMacroApp:
     """Top-level Tkinter application controller."""
 
@@ -36,8 +46,12 @@ class AndroidMacroApp:
             self.adb,
             interval_ms=self.config.stream_interval_ms,
             capture_mode=self.config.capture_mode,
+            scrcpy_server_path=self.config.scrcpy_server_path,
+            ffmpeg_path=self.config.ffmpeg_path,
+            scrcpy_max_size=self.config.scrcpy_max_size,
+            scrcpy_max_fps=self.config.scrcpy_max_fps,
         )
-        self.input_dispatcher = InputDispatcher(self.adb)
+        self.input_dispatcher = InputDispatcher(self.adb, screen_stream=self.stream)
         self.runner = MacroRunner(self.adb, self.stream, self.storage)
 
         # Device monitoring state
@@ -85,7 +99,7 @@ class AndroidMacroApp:
         self._ui_tick()
 
     def _build_workspace(self, parent: tk.Frame) -> None:
-        # Top device & capture bar
+        # Top device & stream bar
         topbar = tk.Frame(
             parent,
             bg=COLORS["surface"],
@@ -113,28 +127,41 @@ class AndroidMacroApp:
             topbar,
             textvariable=self._device_var,
             state="readonly",
-            width=30,
+            width=28,
         )
-        self._device_combo.pack(side=tk.LEFT, padx=(0, 14))
+        self._device_combo.pack(side=tk.LEFT, padx=(0, 12))
         self._device_combo.bind("<<ComboboxSelected>>", self._on_device_combo_changed)
 
-        # Right side stream controls
-        self._capture_mode_var = tk.StringVar(value=self.config.capture_mode)
-        self._speed_var = tk.StringVar(value=self._interval_to_label(self.config.stream_interval_ms))
-
-        speed_combo = ttk.Combobox(
+        # Live backend status pill
+        self._backend_pill = tk.Label(
             topbar,
-            textvariable=self._speed_var,
-            values=["Fast (150ms)", "Balanced (250ms)", "Low CPU (500ms)"],
-            state="readonly",
-            width=16,
+            text="Connecting stream...",
+            bg=COLORS["surface_alt"],
+            fg=COLORS["text_muted"],
+            font=FONTS["tiny"],
+            padx=8,
+            pady=3,
         )
-        speed_combo.pack(side=tk.RIGHT)
-        speed_combo.bind("<<ComboboxSelected>>", self._on_stream_settings_changed)
+        self._backend_pill.pack(side=tk.LEFT)
+
+        # Right side stream controls
+        initial_mode_label = CAPTURE_MODE_TO_LABEL.get(self.config.capture_mode, "scrcpy (Low Latency)")
+        self._capture_mode_var = tk.StringVar(value=initial_mode_label)
+        self._fps_var = tk.StringVar(value=self._fps_to_label(self.config.scrcpy_max_fps))
+
+        fps_combo = ttk.Combobox(
+            topbar,
+            textvariable=self._fps_var,
+            values=["30 FPS (Smooth)", "20 FPS (Balanced)", "15 FPS (Low CPU)"],
+            state="readonly",
+            width=17,
+        )
+        fps_combo.pack(side=tk.RIGHT)
+        fps_combo.bind("<<ComboboxSelected>>", self._on_stream_settings_changed)
 
         tk.Label(
             topbar,
-            text="Refresh:",
+            text="Speed:",
             bg=COLORS["surface"],
             fg=COLORS["text_muted"],
             font=FONTS["small"],
@@ -143,16 +170,16 @@ class AndroidMacroApp:
         mode_combo = ttk.Combobox(
             topbar,
             textvariable=self._capture_mode_var,
-            values=["auto", "png", "raw"],
+            values=[label for label, _ in CAPTURE_MODE_OPTIONS],
             state="readonly",
-            width=7,
+            width=20,
         )
         mode_combo.pack(side=tk.RIGHT)
         mode_combo.bind("<<ComboboxSelected>>", self._on_stream_settings_changed)
 
         tk.Label(
             topbar,
-            text="Capture:",
+            text="Stream:",
             bg=COLORS["surface"],
             fg=COLORS["text_muted"],
             font=FONTS["small"],
@@ -195,30 +222,32 @@ class AndroidMacroApp:
         elif active_tab == str(self._runner_tab):
             self._runner_tab.update_live_frame(frame)
 
-    def _interval_to_label(self, ms: int) -> str:
-        if ms <= 180:
-            return "Fast (150ms)"
-        if ms >= 400:
-            return "Low CPU (500ms)"
-        return "Balanced (250ms)"
+    def _fps_to_label(self, fps: int) -> str:
+        if fps >= 25:
+            return "30 FPS (Smooth)"
+        if fps <= 16:
+            return "15 FPS (Low CPU)"
+        return "20 FPS (Balanced)"
 
-    def _label_to_interval(self, label: str) -> int:
-        if "150" in label:
-            return 150
-        if "500" in label:
-            return 500
-        return 250
+    def _label_to_fps_and_interval(self, label: str) -> tuple[int, int]:
+        if "30" in label:
+            return 30, 120
+        if "15" in label:
+            return 15, 350
+        return 20, 200
 
     def _get_active_serial(self) -> Optional[str]:
         return self._active_serial
 
     def _on_stream_settings_changed(self, _event: tk.Event) -> None:
-        mode = self._capture_mode_var.get()
-        interval = self._label_to_interval(self._speed_var.get())
+        mode = CAPTURE_LABEL_TO_MODE.get(self._capture_mode_var.get(), "scrcpy")
+        fps, interval = self._label_to_fps_and_interval(self._fps_var.get())
         self.config.capture_mode = mode
+        self.config.scrcpy_max_fps = fps
         self.config.stream_interval_ms = interval
         self.config.save()
         self.stream.set_capture_mode(mode)
+        self.stream.set_scrcpy_fps(fps)
         self.stream.set_interval_ms(interval)
 
     def _on_device_combo_changed(self, _event: tk.Event) -> None:
@@ -287,6 +316,16 @@ class AndroidMacroApp:
             self._monitor_wake.wait(timeout=1.5)
             self._monitor_wake.clear()
 
+    def _update_backend_pill(self) -> None:
+        backend = self.stream.active_backend
+        detail = self.stream.backend_detail
+        if backend == "scrcpy":
+            self._backend_pill.configure(text=f"● {detail}", bg=COLORS["surface_alt"], fg=COLORS["success"])
+        elif backend == "adb":
+            self._backend_pill.configure(text=f"● {detail}", bg=COLORS["surface_alt"], fg=COLORS["warning"])
+        else:
+            self._backend_pill.configure(text="Connecting stream...", bg=COLORS["surface_alt"], fg=COLORS["text_muted"])
+
     def _ui_tick(self) -> None:
         if self._monitor_stop.is_set():
             return
@@ -332,7 +371,9 @@ class AndroidMacroApp:
                     if d.serial == self._active_serial and self._device_var.get() != d.display_name:
                         self._device_var.set(d.display_name)
 
-            # Push new screen frame only to the currently visible tab to save CPU
+            self._update_backend_pill()
+
+            # Push new screen frame only to the currently visible tab at up to ~33 FPS
             frame = self.stream.get_latest_frame()
             if frame is not None and frame.frame_id != self._last_rendered_frame_id:
                 self._last_rendered_frame_id = frame.frame_id
@@ -341,7 +382,8 @@ class AndroidMacroApp:
             # Update Runner timeline & controls
             self._runner_tab.update_runner_status(self.runner.get_status())
 
-        self.root.after(100, self._ui_tick)
+        # ~33 Hz UI refresh for low-latency live preview & tap responsiveness
+        self.root.after(30, self._ui_tick)
 
     def _on_close(self) -> None:
         self._monitor_stop.set()

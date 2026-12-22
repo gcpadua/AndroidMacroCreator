@@ -54,6 +54,9 @@ class ScreenCanvas(tk.Frame):
         self._photo: Optional[ImageTk.PhotoImage] = None
         self._last_render_size: Tuple[int, int] = (0, 0)
         self._image_rect: Optional[Tuple[int, int, int, int]] = None  # left, top, width, height
+        self._image_item_id: Optional[int] = None
+        self._border_item_id: Optional[int] = None
+        self._frame_dirty = False
 
         # Overlay states
         self._primary_marker: Optional[Tuple[float, float, str, str]] = None
@@ -88,7 +91,7 @@ class ScreenCanvas(tk.Frame):
 
     def set_image(self, image: Optional[Image.Image]) -> None:
         self._source_image = image
-        self._last_render_size = (0, 0)
+        self._frame_dirty = True
         self._redraw()
 
     def get_image_size(self) -> Tuple[int, int]:
@@ -167,6 +170,10 @@ class ScreenCanvas(tk.Frame):
         if self._source_image is None:
             self._canvas.delete("all")
             self._image_rect = None
+            self._image_item_id = None
+            self._border_item_id = None
+            self._photo = None
+            self._last_render_size = (0, 0)
             self._canvas.create_text(
                 cw // 2,
                 ch // 2 - 12,
@@ -197,16 +204,35 @@ class ScreenCanvas(tk.Frame):
         disp_h = max(1, int(round(ih * scale)))
         left = (cw - disp_w) // 2
         top = (ch - disp_h) // 2
-        self._image_rect = (left, top, disp_w, disp_h)
+        new_rect = (left, top, disp_w, disp_h)
+        rect_changed = new_rect != self._image_rect
+        self._image_rect = new_rect
 
-        if self._last_render_size != (disp_w, disp_h) or self._photo is None:
+        # Fast path: reuse existing Tk PhotoImage & canvas item in place for flicker-free 30 FPS updates
+        if (
+            self._image_item_id is not None
+            and not rect_changed
+            and self._photo is not None
+            and self._last_render_size == (disp_w, disp_h)
+        ):
+            if self._frame_dirty:
+                resized = self._source_image.resize((disp_w, disp_h), Image.Resampling.BILINEAR)
+                self._photo.paste(resized)
+                self._frame_dirty = False
+            return
+
+        if self._frame_dirty or self._last_render_size != (disp_w, disp_h) or self._photo is None:
             resized = self._source_image.resize((disp_w, disp_h), Image.Resampling.BILINEAR)
-            self._photo = ImageTk.PhotoImage(resized)
-            self._last_render_size = (disp_w, disp_h)
+            if self._photo is not None and self._last_render_size == (disp_w, disp_h):
+                self._photo.paste(resized)
+            else:
+                self._photo = ImageTk.PhotoImage(resized)
+                self._last_render_size = (disp_w, disp_h)
+            self._frame_dirty = False
 
         self._canvas.delete("all")
-        self._canvas.create_image(left, top, anchor="nw", image=self._photo, tags="frame")
-        self._canvas.create_rectangle(
+        self._image_item_id = self._canvas.create_image(left, top, anchor="nw", image=self._photo, tags="frame")
+        self._border_item_id = self._canvas.create_rectangle(
             left - 1,
             top - 1,
             left + disp_w,

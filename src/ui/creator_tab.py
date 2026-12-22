@@ -576,13 +576,13 @@ class CreatorTab(tk.Frame):
         if not self._is_recording and not self._pass_clicks_idle_var.get():
             return
 
-        self._input.send_tap(serial, px, py)
+        w, h = self._rec_canvas.get_image_size()
+        self._input.send_tap(serial, px, py, screen_w=w or None, screen_h=h or None)
 
         if self._is_recording:
             now = time.monotonic()
             delay = round(max(0.0, now - self._last_record_ts), 2)
             self._last_record_ts = now
-            w, h = self._rec_canvas.get_image_size()
             if w > 0 and h > 0:
                 self._macro.ref_width = w
                 self._macro.ref_height = h
@@ -615,13 +615,13 @@ class CreatorTab(tk.Frame):
         if not self._is_recording and not self._pass_clicks_idle_var.get():
             return
 
-        self._input.send_swipe(serial, px1, py1, px2, py2, duration_ms)
+        w, h = self._rec_canvas.get_image_size()
+        self._input.send_swipe(serial, px1, py1, px2, py2, duration_ms, screen_w=w or None, screen_h=h or None)
 
         if self._is_recording:
             now = time.monotonic()
             delay = round(max(0.0, now - self._last_record_ts), 2)
             self._last_record_ts = now
-            w, h = self._rec_canvas.get_image_size()
             if w > 0 and h > 0:
                 self._macro.ref_width = w
                 self._macro.ref_height = h
@@ -717,9 +717,9 @@ class CreatorTab(tk.Frame):
         px, py = int(round(step.x * w)), int(round(step.y * h))
         if step.action == "swipe" and step.end_x is not None and step.end_y is not None:
             ex, ey = int(round(step.end_x * w)), int(round(step.end_y * h))
-            self._input.send_swipe(serial, px, py, ex, ey, step.duration_ms)
+            self._input.send_swipe(serial, px, py, ex, ey, step.duration_ms, screen_w=w, screen_h=h)
         else:
-            self._input.send_tap(serial, px, py)
+            self._input.send_tap(serial, px, py, screen_w=w, screen_h=h)
             self._rec_canvas.flash_ripple(step.x, step.y, color=COLORS["success"])
 
     def _move_rec_step(self, delta: int) -> None:
@@ -1567,5 +1567,5 @@ class CreatorTab(tk.Frame):
             return
         px = int(round(step.tap_x * w))
         py = int(round(step.tap_y * h))
-        self._input.send_tap(serial, px, py)
+        self._input.send_tap(serial, px, py, screen_w=w, screen_h=h)
         self._set_feedback(f"Sent test tap ({px}, {py}) to phone.", COLORS["primary_hover"])

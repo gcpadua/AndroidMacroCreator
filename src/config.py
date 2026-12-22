@@ -18,8 +18,12 @@ class AppConfig:
     """User-configurable settings persisted locally."""
 
     adb_path: str = ""
-    capture_mode: str = "auto"  # "auto", "png", or "raw"
-    stream_interval_ms: int = 250  # Target delay between screen captures
+    scrcpy_server_path: str = ""
+    ffmpeg_path: str = ""
+    capture_mode: str = "scrcpy"  # "scrcpy" (auto fallback to ADB), "adb_auto", "png", or "raw"
+    scrcpy_max_size: int = 960
+    scrcpy_max_fps: int = 30
+    stream_interval_ms: int = 150  # Target delay for ADB fallback polling
     default_threshold: float = 0.88
     default_post_delay: float = 0.8
     default_check_timeout: float = 2.5
@@ -48,6 +52,9 @@ class AppConfig:
                 return cls()
             valid_fields = {f for f in cls.__dataclass_fields__}
             filtered = {k: v for k, v in data.items() if k in valid_fields}
+            # Migrate old default "auto" to "scrcpy" so existing configs get low latency automatically
+            if filtered.get("capture_mode") == "auto":
+                filtered["capture_mode"] = "scrcpy"
             return cls(**filtered)
         except (OSError, ValueError, TypeError):
             return cls()

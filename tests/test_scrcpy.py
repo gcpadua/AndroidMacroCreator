@@ -117,6 +117,46 @@ class TestScrcpyProtocol(unittest.TestCase):
         self.assertEqual((act1, x1, y1, sw1, sh1, p1), (ACTION_DOWN, 240, 480, 480, 960, PRESSURE_MAX))
         self.assertEqual((act2, x2, y2, sw2, sh2, p2), (ACTION_UP, 240, 480, 480, 960, 0))
 
+    def test_input_dispatcher_prefers_scrcpy_over_adb(self) -> None:
+        from src.adb.stream import InputDispatcher
+
+        mock_adb = MagicMock()
+        mock_stream = MagicMock()
+        mock_scrcpy = MagicMock()
+        mock_stream.get_active_scrcpy.return_value = mock_scrcpy
+
+        dispatcher = InputDispatcher(mock_adb, screen_stream=mock_stream)
+        try:
+            dispatcher.send_tap("DEV1", 100, 200, screen_w=480, screen_h=960)
+            dispatcher.send_swipe("DEV1", 10, 20, 30, 40, 200, screen_w=480, screen_h=960)
+            dispatcher.send_keyevent("DEV1", 4)
+            dispatcher._queue.join()
+        finally:
+            dispatcher.stop()
+
+        mock_scrcpy.tap.assert_called_once_with(100, 200, screen_w=480, screen_h=960)
+        mock_scrcpy.swipe.assert_called_once_with(10, 20, 30, 40, duration_ms=200, screen_w=480, screen_h=960)
+        mock_scrcpy.keyevent.assert_called_once_with(4)
+        mock_adb.tap.assert_not_called()
+        mock_adb.swipe.assert_not_called()
+        mock_adb.keyevent.assert_not_called()
+
+    def test_input_dispatcher_falls_back_to_adb_when_no_scrcpy(self) -> None:
+        from src.adb.stream import InputDispatcher
+
+        mock_adb = MagicMock()
+        mock_stream = MagicMock()
+        mock_stream.get_active_scrcpy.return_value = None
+
+        dispatcher = InputDispatcher(mock_adb, screen_stream=mock_stream)
+        try:
+            dispatcher.send_tap("DEV1", 123, 456)
+            dispatcher._queue.join()
+        finally:
+            dispatcher.stop()
+
+        mock_adb.tap.assert_called_once_with("DEV1", 123, 456)
+
 
 if __name__ == "__main__":
     unittest.main()

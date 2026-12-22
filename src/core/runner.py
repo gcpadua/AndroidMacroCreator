@@ -302,12 +302,44 @@ class MacroRunner:
             raise ValueError(f"Failed to load reference screenshot for step '{step.name}'.")
         return img
 
-    def _get_fresh_frame(self, require_newer_than: int, timeout: float = 2.0) -> Optional[ScreenFrame]:
+    def _get_fresh_frame(self, require_newer_than: int, timeout: float = 0.2) -> Optional[ScreenFrame]:
         frame = self._stream.wait_for_new_frame(require_newer_than, timeout=timeout)
         if frame is not None and frame.frame_id > require_newer_than:
             return frame
-        # Fallback to latest frame if stream is paused/mocked or slow
+        # Fallback to latest frame (important when scrcpy stream is idle on a static screen)
         return self._stream.get_latest_frame()
+
+    def _inject_tap(self, serial: str, px: int, py: int, width: int, height: int) -> None:
+        getter = getattr(self._stream, "get_active_scrcpy", None)
+        sess = getter(serial) if callable(getter) else None
+        if sess is not None:
+            try:
+                sess.tap(px, py, screen_w=width, screen_h=height)
+                return
+            except AdbError:
+                pass
+        self._adb.tap(serial, px, py)
+
+    def _inject_swipe(
+        self,
+        serial: str,
+        x1: int,
+        y1: int,
+        x2: int,
+        y2: int,
+        duration_ms: int,
+        width: int,
+        height: int,
+    ) -> None:
+        getter = getattr(self._stream, "get_active_scrcpy", None)
+        sess = getter(serial) if callable(getter) else None
+        if sess is not None:
+            try:
+                sess.swipe(x1, y1, x2, y2, duration_ms=duration_ms, screen_w=width, screen_h=height)
+                return
+            except AdbError:
+                pass
+        self._adb.swipe(serial, x1, y1, x2, y2, duration_ms)
 
     def _run_worker(self, macro: Macro, serial: str, total_loops: Optional[int]) -> None:
         loop_num = 0
@@ -385,10 +417,10 @@ class MacroRunner:
             if step.action == "swipe" and step.end_x is not None and step.end_y is not None:
                 ex, ey = self._norm_to_px(step.end_x, step.end_y, width, height)
                 self._patch_status(status_message=f"Swiping {step.name} ({px},{py}) -> ({ex},{ey})")
-                self._adb.swipe(serial, px, py, ex, ey, step.duration_ms)
+                self._inject_swipe(serial, px, py, ex, ey, step.duration_ms, width, height)
             else:
                 self._patch_status(status_message=f"Tapping {step.name} ({px}, {py})")
-                self._adb.tap(serial, px, py)
+                self._inject_tap(serial, px, py, width, height)
 
             completed = TapEventInfo(
                 step_name=step.name,
@@ -459,7 +491,7 @@ class MacroRunner:
 
         px, py = self._norm_to_px(step.tap_x, step.tap_y, width, height)
         self._patch_status(status_message=f"Tapping {step.name} ({px}, {py})")
-        self._adb.tap(serial, px, py)
+        self._inject_tap(serial, px, py, width, height)
 
         latest = self._stream.get_latest_frame()
         if latest is not None:
@@ -512,7 +544,7 @@ class MacroRunner:
                 last_tick = time.monotonic()
                 continue
 
-            frame = self._get_fresh_frame(self._last_consumed_frame_id, timeout=0.4)
+            frame = self._get_fresh_frame(self._last_consumed_frame_id, timeout=0.15)
             now_tick = time.monotonic()
             active_elapsed += now_tick - last_tick
             last_tick = now_tick
@@ -540,7 +572,7 @@ class MacroRunner:
                         status_message=f"Matched '{step.name}' ({score * 100:.0f}%) -> Tap ({px}, {py})",
                         match_score=score,
                     )
-                    self._adb.tap(serial, px, py)
+                    self._inject_tap(serial, px, py, width, height)
 
                     latest = self._stream.get_latest_frame()
                     if latest is not None:
@@ -609,7 +641,7 @@ class MacroRunner:
                 last_tick = time.monotonic()
                 continue
 
-            frame = self._get_fresh_frame(self._last_consumed_frame_id, timeout=0.35)
+            frame = self._get_fresh_frame(self._last_consumed_frame_id, timeout=0.15)
             now_tick = time.monotonic()
             active_elapsed += now_tick - last_tick
             last_tick = now_tick
