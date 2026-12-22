@@ -60,7 +60,7 @@ class RunnerTab(tk.Frame):
             width=320,
         )
         left.grid(row=0, column=0, sticky="nsew", padx=(10, 8), pady=10)
-        left.grid_propagate(False)
+        left.pack_propagate(False)
 
         # Header
         hdr = tk.Frame(left, bg=COLORS["surface"])
@@ -137,37 +137,26 @@ class RunnerTab(tk.Frame):
             anchor="w",
         ).pack(fill=tk.X, pady=(0, 8))
 
-        rb_inf = tk.Radiobutton(
+        rb_inf = ttk.Radiobutton(
             loop_card,
             text="Infinite Loop (∞)",
             variable=self._loop_mode_var,
             value="infinite",
+            style="CardAlt.TRadiobutton",
             command=self._update_loop_controls,
-            bg=COLORS["surface_alt"],
-            fg=COLORS["text"],
-            selectcolor=COLORS["bg"],
-            activebackground=COLORS["surface_alt"],
-            activeforeground=COLORS["text"],
-            font=FONTS["body"],
-            anchor="w",
         )
         rb_inf.pack(fill=tk.X, pady=(0, 6))
 
         count_row = tk.Frame(loop_card, bg=COLORS["surface_alt"])
         count_row.pack(fill=tk.X, pady=(0, 12))
 
-        rb_cnt = tk.Radiobutton(
+        rb_cnt = ttk.Radiobutton(
             count_row,
             text="Repeat:",
             variable=self._loop_mode_var,
             value="count",
+            style="CardAlt.TRadiobutton",
             command=self._update_loop_controls,
-            bg=COLORS["surface_alt"],
-            fg=COLORS["text"],
-            selectcolor=COLORS["bg"],
-            activebackground=COLORS["surface_alt"],
-            activeforeground=COLORS["text"],
-            font=FONTS["body"],
         )
         rb_cnt.pack(side=tk.LEFT)
 

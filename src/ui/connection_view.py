@@ -232,8 +232,10 @@ class ConnectionView(tk.Frame):
         self._canvas.coords(self._window_id, event.width // 2, 0)
 
     def _animate_dots(self) -> None:
-        self._dot_phase = (self._dot_phase + 1) % 4
-        if self._base_headline.endswith("..."):
+        if not self.winfo_exists():
+            return
+        if self.winfo_ismapped() and self._base_headline.endswith("..."):
+            self._dot_phase = (self._dot_phase + 1) % 4
             stem = self._base_headline[:-3]
             self._headline_var.set(stem + "." * self._dot_phase)
         self.after(500, self._animate_dots)

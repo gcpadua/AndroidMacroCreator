@@ -181,6 +181,19 @@ class AndroidMacroApp:
 
         self._notebook.add(self._creator_tab, text="  Create Macros  ")
         self._notebook.add(self._runner_tab, text="  Run Macros  ")
+        self._notebook.bind("<<NotebookTabChanged>>", self._on_tab_changed)
+
+    def _on_tab_changed(self, _event: tk.Event) -> None:
+        frame = self.stream.get_latest_frame()
+        if frame is not None:
+            self._push_frame_to_active_tab(frame)
+
+    def _push_frame_to_active_tab(self, frame) -> None:
+        active_tab = self._notebook.select()
+        if active_tab == str(self._creator_tab):
+            self._creator_tab.update_live_frame(frame)
+        elif active_tab == str(self._runner_tab):
+            self._runner_tab.update_live_frame(frame)
 
     def _interval_to_label(self, ms: int) -> str:
         if ms <= 180:
@@ -319,12 +332,11 @@ class AndroidMacroApp:
                     if d.serial == self._active_serial and self._device_var.get() != d.display_name:
                         self._device_var.set(d.display_name)
 
-            # Push new screen frame to active tab(s)
+            # Push new screen frame only to the currently visible tab to save CPU
             frame = self.stream.get_latest_frame()
             if frame is not None and frame.frame_id != self._last_rendered_frame_id:
                 self._last_rendered_frame_id = frame.frame_id
-                self._creator_tab.update_live_frame(frame)
-                self._runner_tab.update_live_frame(frame)
+                self._push_frame_to_active_tab(frame)
 
             # Update Runner timeline & controls
             self._runner_tab.update_runner_status(self.runner.get_status())

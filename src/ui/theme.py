@@ -207,6 +207,19 @@ def apply_dark_theme(root: tk.Tk) -> ttk.Style:
             indicatorcolor=[("selected", COLORS["primary"])],
         )
 
+    style.configure(
+        "CardAlt.TRadiobutton",
+        background=COLORS["surface_alt"],
+        foreground=COLORS["text"],
+        indicatorcolor=COLORS["bg"],
+        font=FONTS["body"],
+    )
+    style.map(
+        "CardAlt.TRadiobutton",
+        background=[("active", COLORS["surface_alt"])],
+        indicatorcolor=[("selected", COLORS["primary"])],
+    )
+
     # Treeview
     style.configure(
         "Treeview",

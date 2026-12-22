@@ -299,7 +299,9 @@ class CreatorTab(tk.Frame):
             messagebox.showwarning("Empty Macro", "Add at least one step before saving.", parent=self)
             return
 
-        if self._macro.mode == MACRO_MODE_SCRIPTED:
+        if self._macro.mode == MACRO_MODE_RECORDED:
+            self._apply_rec_step_edit()
+        elif self._macro.mode == MACRO_MODE_SCRIPTED:
             # Flush current inspector edits before validation
             self._apply_inspector_fields()
             for step in self._macro.iter_script_steps():
@@ -667,6 +669,8 @@ class CreatorTab(tk.Frame):
             self._load_rec_editor(select_index)
         else:
             self._rec_selected_idx = None
+            self._rec_name_var.set("")
+            self._rec_delay_var.set("0.00")
 
     def _on_rec_step_selected(self, _event: tk.Event) -> None:
         sel = self._rec_tree.selection()
@@ -765,7 +769,7 @@ class CreatorTab(tk.Frame):
             width=375,
         )
         left.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
-        left.grid_propagate(False)
+        left.pack_propagate(False)
 
         tk.Label(
             left,
@@ -957,6 +961,7 @@ class CreatorTab(tk.Frame):
         self._step_name_entry = ttk.Entry(r0, textvariable=self._step_name_var, width=26)
         self._step_name_entry.pack(side=tk.LEFT, padx=(0, 12))
         self._step_name_entry.bind("<FocusOut>", lambda _e: self._apply_inspector_fields())
+        self._step_name_entry.bind("<KeyRelease>", lambda _e: self._apply_inspector_fields())
         self._step_name_entry.bind("<Return>", lambda _e: self._apply_inspector_fields())
 
         tk.Label(r0, textvariable=self._coords_var, bg=COLORS["surface_alt"], fg=COLORS["text_muted"], font=FONTS["mono"]).pack(
@@ -1193,6 +1198,8 @@ class CreatorTab(tk.Frame):
             self._on_script_tree_select()
 
     def _on_script_tree_select(self, _event: Optional[tk.Event] = None) -> None:
+        if self._selected_step is not None and not self._updating_inspector:
+            self._apply_inspector_fields()
         sel = self._script_tree.selection()
         if not sel:
             self._selected_step = None
@@ -1486,6 +1493,8 @@ class CreatorTab(tk.Frame):
         threading.Thread(target=_worker, daemon=True).start()
 
     def _on_screenshot_captured(self, step: ScriptStep, image: Optional[Image.Image], error: Optional[str]) -> None:
+        if not self.winfo_exists():
+            return
         self._capture_btn.configure(state=tk.NORMAL, text="Capture Screenshot")
         if error or image is None:
             messagebox.showerror("Capture Failed", f"Could not capture screenshot:\n{error}", parent=self)

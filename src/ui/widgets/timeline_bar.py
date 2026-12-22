@@ -87,18 +87,41 @@ class TimelineBar(tk.Frame):
             font=FONTS["mono"],
         ).pack(side=tk.RIGHT)
 
-        self._progress = ttk.Progressbar(center, mode="determinate", maximum=100, value=0)
-        self._progress.pack(fill=tk.X, pady=(2, 4))
+        prog_row = tk.Frame(center, bg=COLORS["surface"])
+        prog_row.pack(fill=tk.X, pady=(2, 4))
+        tk.Label(
+            prog_row,
+            text="─▶",
+            bg=COLORS["surface"],
+            fg=COLORS["text_dim"],
+            font=FONTS["tiny"],
+        ).pack(side=tk.LEFT, padx=(0, 6))
+        self._progress = ttk.Progressbar(prog_row, mode="determinate", maximum=100, value=0)
+        self._progress.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        tk.Label(
+            prog_row,
+            text="─▶",
+            bg=COLORS["surface"],
+            fg=COLORS["text_dim"],
+            font=FONTS["tiny"],
+        ).pack(side=tk.LEFT, padx=(6, 0))
 
         self._status_var = tk.StringVar(value="Select a macro on the left and press Run.")
-        tk.Label(
+        self._status_label = tk.Label(
             center,
             textvariable=self._status_var,
             bg=COLORS["surface"],
             fg=COLORS["text"],
             font=FONTS["small"],
             anchor="center",
-        ).pack(fill=tk.X)
+            wraplength=260,
+            justify="center",
+        )
+        self._status_label.pack(fill=tk.X)
+        center.bind(
+            "<Configure>",
+            lambda e: self._status_label.configure(wraplength=max(160, e.width - 24)),
+        )
 
         # --- Right card: Next Tap ---
         self._next_card = self._build_tap_card(

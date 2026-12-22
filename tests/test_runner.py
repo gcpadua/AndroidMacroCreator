@@ -229,6 +229,107 @@ class TestMacroRunner(unittest.TestCase):
             runner.stop(wait_timeout=2.0)
             self.assertEqual(runner.get_status().state, "stopped")
 
+    def test_recorded_swipe_execution(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            storage = MacroStorage(Path(tmp))
+            adb = MagicMock()
+            stream = FakeScreenStream(_make_screen("lobby"))
+            runner = MacroRunner(adb, stream, storage)
+
+            macro = Macro(
+                name="Swipe Action",
+                mode=MACRO_MODE_RECORDED,
+                recorded_steps=[
+                    RecordedStep(
+                        name="Scroll",
+                        action="swipe",
+                        x=0.5,
+                        y=0.8,
+                        end_x=0.5,
+                        end_y=0.2,
+                        duration_ms=250,
+                        delay_before=0.0,
+                    )
+                ],
+            )
+            runner.start(macro, serial="DEV1", infinite=False, repeat_count=1)
+            self._wait_until_done(runner)
+
+            self.assertEqual(runner.get_status().state, "completed")
+            adb.swipe.assert_called_once_with("DEV1", 100, 80, 100, 20, 250)
+
+    def test_wait_and_tap_timeout_and_nested_if_else_instant_check(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            storage = MacroStorage(Path(tmp))
+            lobby_img = _make_screen("lobby")
+            popup_img = _make_screen("popup")
+            victory_img = _make_screen("victory")
+
+            adb = MagicMock()
+            stream = FakeScreenStream(lobby_img)
+
+            macro = Macro(
+                name="Timeout + Nested If",
+                mode=MACRO_MODE_SCRIPTED,
+                script_steps=[
+                    ScriptStep(
+                        step_type=STEP_WAIT_AND_TAP,
+                        name="Never Appears",
+                        tap_x=0.1,
+                        tap_y=0.1,
+                        timeout=0.08,
+                        post_delay=0.0,
+                        pending_image=victory_img,
+                    ),
+                    ScriptStep(
+                        step_type=STEP_IF_ELSE,
+                        name="Check Lobby Instant",
+                        check_timeout=0.0,
+                        pending_image=lobby_img,
+                        then_steps=[
+                            ScriptStep(step_type=STEP_DELAY, name="Pause", delay_seconds=0.02),
+                            ScriptStep(
+                                step_type=STEP_IF_ELSE,
+                                name="Nested Popup",
+                                check_timeout=0.0,
+                                pending_image=popup_img,
+                                then_steps=[
+                                    ScriptStep(step_type=STEP_TAP, name="Wrong Tap", tap_x=0.9, tap_y=0.9, post_delay=0.0)
+                                ],
+                                else_steps=[
+                                    ScriptStep(step_type=STEP_TAP, name="Nested Else Tap", tap_x=0.3, tap_y=0.4, post_delay=0.0)
+                                ],
+                            ),
+                        ],
+                    ),
+                ],
+            )
+            runner = MacroRunner(adb, stream, storage)
+            runner.start(macro, serial="DEV1", infinite=False, repeat_count=1)
+            self._wait_until_done(runner)
+
+            self.assertEqual(runner.get_status().state, "completed")
+            adb.tap.assert_called_once_with("DEV1", 60, 40)
+
+    def test_missing_reference_image_sets_error_state(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            storage = MacroStorage(Path(tmp))
+            adb = MagicMock()
+            stream = FakeScreenStream(_make_screen("lobby"))
+            runner = MacroRunner(adb, stream, storage)
+
+            macro = Macro(
+                name="Broken Script",
+                mode=MACRO_MODE_SCRIPTED,
+                script_steps=[ScriptStep(step_type=STEP_WAIT_AND_TAP, name="Unassigned")],
+            )
+            runner.start(macro, serial="DEV1", infinite=False, repeat_count=1)
+            self._wait_until_done(runner)
+
+            status = runner.get_status()
+            self.assertEqual(status.state, "error")
+            self.assertIn("missing a reference screenshot", status.error_message.lower())
+
 
 if __name__ == "__main__":
     unittest.main()
