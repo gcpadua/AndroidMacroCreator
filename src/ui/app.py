@@ -7,9 +7,10 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 from typing import Dict, List, Optional
 
+from src import __version__
 from src.adb.client import AdbClient, AdbError, AdbNotFoundError, DeviceInfo
 from src.adb.stream import InputDispatcher, ScreenStream
-from src.config import AppConfig
+from src.config import AppConfig, get_bundle_dir
 from src.core.models import Macro
 from src.core.runner import MacroRunner
 from src.core.storage import MacroStorage
@@ -34,10 +35,11 @@ class AndroidMacroApp:
 
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
-        self.root.title("Android Macro Creator")
+        self.root.title(f"Android Macro Creator v{__version__}")
         self.root.geometry("1220x780")
         self.root.minsize(960, 640)
         apply_dark_theme(self.root)
+        self._apply_window_icon()
 
         self.config = AppConfig.load()
         self.adb = AdbClient(custom_adb_path=self.config.adb_path)
@@ -97,6 +99,16 @@ class AndroidMacroApp:
 
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         self._ui_tick()
+
+    def _apply_window_icon(self) -> None:
+        icon_path = get_bundle_dir() / "assets" / "icon.png"
+        if not icon_path.is_file():
+            return
+        try:
+            self._window_icon = tk.PhotoImage(file=str(icon_path))
+            self.root.iconphoto(True, self._window_icon)
+        except tk.TclError:
+            pass
 
     def _build_workspace(self, parent: tk.Frame) -> None:
         # Top device & stream bar

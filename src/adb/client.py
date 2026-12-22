@@ -72,7 +72,7 @@ def _subprocess_kwargs() -> dict:
 
 
 def find_adb_executable(custom_path: str = "") -> Optional[str]:
-    """Locate the ADB executable on Linux or Windows."""
+    """Locate the ADB executable on Linux or Windows (including next to packaged .exe / AppImage)."""
     if custom_path:
         candidate = Path(custom_path).expanduser()
         if candidate.is_file():
@@ -82,10 +82,18 @@ def find_adb_executable(custom_path: str = "") -> Optional[str]:
     if which_adb:
         return which_adb
 
-    app_root = Path(__file__).resolve().parent.parent.parent
+    from src.config import get_bundle_dir, get_executable_dir
+
+    search_roots = [get_executable_dir(), get_bundle_dir()]
     candidates: List[Path] = []
 
     if sys.platform == "win32":
+        for root in search_roots:
+            candidates.extend([
+                root / "platform-tools" / "adb.exe",
+                root / "scrcpy" / "adb.exe",
+                root / "adb.exe",
+            ])
         local_app_data = os.environ.get("LOCALAPPDATA", "")
         user_profile = os.environ.get("USERPROFILE", "")
         if local_app_data:
@@ -93,20 +101,27 @@ def find_adb_executable(custom_path: str = "") -> Optional[str]:
         if user_profile:
             candidates.append(Path(user_profile) / "Android" / "Sdk" / "platform-tools" / "adb.exe")
             candidates.append(Path(user_profile) / "platform-tools" / "adb.exe")
+            candidates.append(Path(user_profile) / "scrcpy" / "adb.exe")
         candidates.extend([
             Path("C:/platform-tools/adb.exe"),
             Path("C:/Android/platform-tools/adb.exe"),
-            app_root / "platform-tools" / "adb.exe",
-            app_root / "adb.exe",
+            Path("C:/scrcpy/adb.exe"),
         ])
     else:
+        for root in search_roots:
+            candidates.extend([
+                root / "platform-tools" / "adb",
+                root / "adb",
+            ])
+        appdir = os.environ.get("APPDIR", "").strip()
+        if appdir:
+            candidates.append(Path(appdir) / "usr" / "bin" / "adb")
         home = Path.home()
         candidates.extend([
             home / "Android" / "Sdk" / "platform-tools" / "adb",
             Path("/usr/bin/adb"),
             Path("/usr/local/bin/adb"),
             Path("/opt/android-sdk/platform-tools/adb"),
-            app_root / "platform-tools" / "adb",
         ])
 
     for path in candidates:

@@ -53,7 +53,7 @@ REMOTE_SERVER_PATH = "/data/local/tmp/scrcpy-server.jar"
 
 
 def find_scrcpy_server(custom_path: str = "") -> Optional[str]:
-    """Locate the `scrcpy-server` jar on Linux or Windows."""
+    """Locate the `scrcpy-server` jar on Linux or Windows (including next to packaged .exe / AppImage)."""
     if custom_path:
         candidate = Path(custom_path).expanduser()
         if candidate.is_file():
@@ -62,6 +62,8 @@ def find_scrcpy_server(custom_path: str = "") -> Optional[str]:
     env_path = os.environ.get("SCRCPY_SERVER_PATH", "").strip()
     if env_path and Path(env_path).is_file():
         return env_path
+
+    from src.config import get_bundle_dir, get_executable_dir
 
     candidates: List[Path] = []
     which_scrcpy = shutil.which("scrcpy")
@@ -73,7 +75,13 @@ def find_scrcpy_server(custom_path: str = "") -> Optional[str]:
             scrcpy_dir.parent / "share" / "scrcpy" / "scrcpy-server",
         ])
 
-    app_root = Path(__file__).resolve().parent.parent.parent
+    for root in (get_executable_dir(), get_bundle_dir()):
+        candidates.extend([
+            root / "scrcpy" / "scrcpy-server",
+            root / "scrcpy-server",
+            root / "scrcpy-server.jar",
+        ])
+
     if sys.platform == "win32":
         user_profile = os.environ.get("USERPROFILE", "")
         local_app = os.environ.get("LOCALAPPDATA", "")
@@ -81,18 +89,15 @@ def find_scrcpy_server(custom_path: str = "") -> Optional[str]:
         for base in (user_profile, local_app, program_files):
             if base:
                 candidates.append(Path(base) / "scrcpy" / "scrcpy-server")
-        candidates.extend([
-            Path("C:/scrcpy/scrcpy-server"),
-            app_root / "scrcpy" / "scrcpy-server",
-            app_root / "scrcpy-server",
-        ])
+        candidates.append(Path("C:/scrcpy/scrcpy-server"))
     else:
+        appdir = os.environ.get("APPDIR", "").strip()
+        if appdir:
+            candidates.append(Path(appdir) / "usr" / "share" / "scrcpy" / "scrcpy-server")
         candidates.extend([
             Path("/usr/share/scrcpy/scrcpy-server"),
             Path("/usr/local/share/scrcpy/scrcpy-server"),
             Path("/opt/scrcpy/scrcpy-server"),
-            app_root / "scrcpy" / "scrcpy-server",
-            app_root / "scrcpy-server",
         ])
 
     for path in candidates:
@@ -102,7 +107,7 @@ def find_scrcpy_server(custom_path: str = "") -> Optional[str]:
 
 
 def find_ffmpeg_executable(custom_path: str = "") -> Optional[str]:
-    """Locate the `ffmpeg` executable on Linux or Windows."""
+    """Locate the `ffmpeg` executable on Linux or Windows (including next to packaged .exe / AppImage)."""
     if custom_path:
         candidate = Path(custom_path).expanduser()
         if candidate.is_file():
@@ -112,19 +117,28 @@ def find_ffmpeg_executable(custom_path: str = "") -> Optional[str]:
     if which_ff:
         return which_ff
 
-    app_root = Path(__file__).resolve().parent.parent.parent
+    from src.config import get_bundle_dir, get_executable_dir
+
     candidates: List[Path] = []
     if sys.platform == "win32":
-        candidates.extend([
-            Path("C:/ffmpeg/bin/ffmpeg.exe"),
-            app_root / "ffmpeg" / "bin" / "ffmpeg.exe",
-            app_root / "ffmpeg.exe",
-        ])
+        for root in (get_executable_dir(), get_bundle_dir()):
+            candidates.extend([
+                root / "ffmpeg" / "bin" / "ffmpeg.exe",
+                root / "ffmpeg.exe",
+            ])
+        candidates.append(Path("C:/ffmpeg/bin/ffmpeg.exe"))
     else:
+        for root in (get_executable_dir(), get_bundle_dir()):
+            candidates.extend([
+                root / "ffmpeg" / "ffmpeg",
+                root / "ffmpeg",
+            ])
+        appdir = os.environ.get("APPDIR", "").strip()
+        if appdir:
+            candidates.append(Path(appdir) / "usr" / "bin" / "ffmpeg")
         candidates.extend([
             Path("/usr/bin/ffmpeg"),
             Path("/usr/local/bin/ffmpeg"),
-            app_root / "ffmpeg",
         ])
 
     for path in candidates:

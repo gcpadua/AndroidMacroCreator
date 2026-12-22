@@ -1,14 +1,60 @@
-"""Application configuration persistence (cross-platform Linux & Windows)."""
+"""Application configuration persistence and packaging-safe paths (Linux & Windows)."""
 
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 import json
+import os
 from pathlib import Path
+import sys
 from typing import Optional
 
 
-DEFAULT_APP_DIR = Path(__file__).resolve().parent.parent
+def is_packaged() -> bool:
+    """Return True when running from a PyInstaller executable or Linux AppImage."""
+    return bool(getattr(sys, "frozen", False) or os.environ.get("APPIMAGE"))
+
+
+def get_bundle_dir() -> Path:
+    """Return the read-only directory containing bundled resources/assets."""
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        return Path(meipass).resolve()
+    return Path(__file__).resolve().parent.parent
+
+
+def get_executable_dir() -> Path:
+    """Return the directory where the executable / AppImage / repo root resides."""
+    appimage = os.environ.get("APPIMAGE")
+    if appimage:
+        return Path(appimage).resolve().parent
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parent.parent
+
+
+def get_user_data_dir() -> Path:
+    """Return a writable persistent directory for config.json and macros/.
+
+    - Running from source: keeps using the project root directory.
+    - Running as Windows .exe: uses `%APPDATA%/AndroidMacroCreator`.
+    - Running as Linux AppImage / frozen binary: uses `$XDG_DATA_HOME/AndroidMacroCreator`
+      (defaults to `~/.local/share/AndroidMacroCreator`).
+    """
+    if not is_packaged():
+        return Path(__file__).resolve().parent.parent
+
+    if sys.platform == "win32":
+        base = os.environ.get("APPDATA") or os.environ.get("LOCALAPPDATA")
+        root = Path(base) if base else Path.home()
+        return (root / "AndroidMacroCreator").resolve()
+
+    xdg_data = os.environ.get("XDG_DATA_HOME", "").strip()
+    root = Path(xdg_data).expanduser() if xdg_data else (Path.home() / ".local" / "share")
+    return (root / "AndroidMacroCreator").resolve()
+
+
+DEFAULT_APP_DIR = get_user_data_dir()
 DEFAULT_CONFIG_PATH = DEFAULT_APP_DIR / "config.json"
 DEFAULT_MACROS_DIR = DEFAULT_APP_DIR / "macros"
 
@@ -32,17 +78,17 @@ class AppConfig:
     def resolved_macros_dir(self) -> Path:
         if self.macros_dir.strip():
             return Path(self.macros_dir).expanduser().resolve()
-        return DEFAULT_MACROS_DIR
+        return get_user_data_dir() / "macros"
 
     def save(self, path: Optional[Path] = None) -> None:
-        target = path or DEFAULT_CONFIG_PATH
+        target = path or (get_user_data_dir() / "config.json")
         target.parent.mkdir(parents=True, exist_ok=True)
         with target.open("w", encoding="utf-8") as fh:
             json.dump(asdict(self), fh, indent=2)
 
     @classmethod
     def load(cls, path: Optional[Path] = None) -> "AppConfig":
-        target = path or DEFAULT_CONFIG_PATH
+        target = path or (get_user_data_dir() / "config.json")
         if not target.exists():
             return cls()
         try:
