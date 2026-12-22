@@ -12,9 +12,13 @@ from src.core.models import (
     MACRO_MODE_RECORDED,
     MACRO_MODE_SCRIPTED,
     MATCH_SOURCE_STATIC,
+    OCR_MODE_NUMBER,
+    OCR_MODE_STRING,
     ROI,
     STEP_DELAY,
     STEP_IF_ELSE,
+    STEP_IF_OCR,
+    STEP_STOP_MACRO,
     STEP_TAP,
     STEP_WAIT_AND_TAP,
     STEP_WHILE,
@@ -166,6 +170,35 @@ class TestModelsAndStorage(unittest.TestCase):
             s_loaded = loaded.script_steps[1]
             self.assertEqual(s_loaded.match_source, MATCH_SOURCE_STATIC)
             self.assertAlmostEqual(s_loaded.hold_duration, 2.5)
+
+    def test_if_ocr_and_stop_macro_roundtrip(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            storage = MacroStorage(Path(tmp))
+            ocr_step = ScriptStep(
+                step_type=STEP_IF_OCR,
+                name="Check Target Score",
+                roi=ROI(0.1, 0.05, 0.5, 0.15),
+                ocr_mode=OCR_MODE_NUMBER,
+                ocr_operator=">=",
+                ocr_target="50000",
+                check_timeout=1.0,
+                then_steps=[ScriptStep(step_type=STEP_STOP_MACRO, name="Goal Reached")],
+                else_steps=[ScriptStep(step_type=STEP_TAP, name="Farm Again", tap_x=0.8, tap_y=0.9)],
+            )
+            self.assertFalse(ocr_step.requires_reference_image())
+            self.assertFalse(ocr_step.then_steps[0].requires_reference_image())
+
+            macro = Macro(name="Score Target Farm", mode=MACRO_MODE_SCRIPTED, script_steps=[ocr_step])
+            storage.save_macro(macro)
+            loaded = storage.load_macro(macro.id)
+
+            step = loaded.script_steps[0]
+            self.assertEqual(step.step_type, STEP_IF_OCR)
+            self.assertEqual(step.ocr_mode, OCR_MODE_NUMBER)
+            self.assertEqual(step.ocr_operator, ">=")
+            self.assertEqual(step.ocr_target, "50000")
+            self.assertEqual(step.then_steps[0].step_type, STEP_STOP_MACRO)
+            self.assertEqual(step.then_steps[0].name, "Goal Reached")
 
 
 if __name__ == "__main__":

@@ -15,12 +15,17 @@ MACRO_MODE_SCRIPTED = "scripted"
 
 STEP_WAIT_AND_TAP = "wait_and_tap"
 STEP_IF_ELSE = "if_else"
+STEP_IF_OCR = "if_ocr"
 STEP_WHILE = "while_loop"
 STEP_TAP = "tap"
 STEP_DELAY = "delay"
+STEP_STOP_MACRO = "stop_macro"
 
 MATCH_SOURCE_REFERENCE = "reference"
 MATCH_SOURCE_STATIC = "static"
+
+OCR_MODE_NUMBER = "number"
+OCR_MODE_STRING = "string"
 
 
 def new_id() -> str:
@@ -160,6 +165,12 @@ class ScriptStep:
     max_iterations: int = 0  # while_loop: 0 means unlimited iterations while condition holds
     delay_seconds: float = 1.0  # delay step duration
 
+    # OCR properties (used by if_ocr)
+    ocr_mode: str = OCR_MODE_NUMBER  # "number" or "string"
+    ocr_operator: str = ">="  # number: >=, >, <=, <, ==, != ; string: contains, equals, not_contains, not_equals, starts_with, ends_with
+    ocr_target: str = ""
+    ocr_case_sensitive: bool = False
+
     # Conditional & loop branches
     then_steps: List["ScriptStep"] = field(default_factory=list)
     else_steps: List["ScriptStep"] = field(default_factory=list)
@@ -174,6 +185,10 @@ class ScriptStep:
         self.threshold = max(0.30, min(0.995, float(self.threshold)))
         if self.match_source not in (MATCH_SOURCE_REFERENCE, MATCH_SOURCE_STATIC):
             self.match_source = MATCH_SOURCE_REFERENCE
+        if self.ocr_mode not in (OCR_MODE_NUMBER, OCR_MODE_STRING):
+            self.ocr_mode = OCR_MODE_NUMBER
+        if not self.ocr_operator:
+            self.ocr_operator = ">=" if self.ocr_mode == OCR_MODE_NUMBER else "contains"
         self.post_delay = max(0.0, float(self.post_delay))
         self.timeout = max(0.0, float(self.timeout))
         self.check_timeout = max(0.0, float(self.check_timeout))
@@ -184,9 +199,11 @@ class ScriptStep:
             defaults = {
                 STEP_WAIT_AND_TAP: "Wait & Tap",
                 STEP_IF_ELSE: "If Screen Held" if self.hold_duration > 0 else "If Screen Matches",
+                STEP_IF_OCR: "If OCR Region",
                 STEP_WHILE: "While Screen Matches",
                 STEP_TAP: "Direct Tap",
                 STEP_DELAY: "Wait Delay",
+                STEP_STOP_MACRO: "Stop Macro",
             }
             self.name = defaults.get(self.step_type, "Step")
 
@@ -231,6 +248,10 @@ class ScriptStep:
             "hold_duration": round(self.hold_duration, 3),
             "max_iterations": self.max_iterations,
             "delay_seconds": round(self.delay_seconds, 3),
+            "ocr_mode": self.ocr_mode,
+            "ocr_operator": self.ocr_operator,
+            "ocr_target": self.ocr_target,
+            "ocr_case_sensitive": self.ocr_case_sensitive,
             "then_steps": [s.to_dict() for s in self.then_steps],
             "else_steps": [s.to_dict() for s in self.else_steps],
             "body_steps": [s.to_dict() for s in self.body_steps],
@@ -254,6 +275,10 @@ class ScriptStep:
             hold_duration=float(data.get("hold_duration", 0.0)),
             max_iterations=int(data.get("max_iterations", 0)),
             delay_seconds=float(data.get("delay_seconds", 1.0)),
+            ocr_mode=str(data.get("ocr_mode") or OCR_MODE_NUMBER),
+            ocr_operator=str(data.get("ocr_operator") or ""),
+            ocr_target=str(data.get("ocr_target") or ""),
+            ocr_case_sensitive=bool(data.get("ocr_case_sensitive", False)),
             then_steps=[cls.from_dict(s) for s in data.get("then_steps", [])],
             else_steps=[cls.from_dict(s) for s in data.get("else_steps", [])],
             body_steps=[cls.from_dict(s) for s in data.get("body_steps", [])],

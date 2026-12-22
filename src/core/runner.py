@@ -17,8 +17,11 @@ from .models import (
     MACRO_MODE_RECORDED,
     MACRO_MODE_SCRIPTED,
     MATCH_SOURCE_STATIC,
+    OCR_MODE_NUMBER,
     STEP_DELAY,
     STEP_IF_ELSE,
+    STEP_IF_OCR,
+    STEP_STOP_MACRO,
     STEP_TAP,
     STEP_WAIT_AND_TAP,
     STEP_WHILE,
@@ -26,6 +29,7 @@ from .models import (
     RecordedStep,
     ScriptStep,
 )
+from .ocr import evaluate_ocr_condition, read_region_text
 from .storage import MacroStorage
 
 
@@ -97,6 +101,8 @@ class MacroRunner:
         self._pause_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._last_consumed_frame_id = 0
+        self._stopped_by_step = False
+        self._stop_step_name = ""
 
     def get_status(self) -> RunnerStatus:
         with self._lock:
@@ -120,6 +126,8 @@ class MacroRunner:
         total_loops = None if infinite else max(1, int(repeat_count))
         self._stop_event.clear()
         self._pause_event.clear()
+        self._stopped_by_step = False
+        self._stop_step_name = ""
         self._img_cache.clear()
 
         latest = self._stream.get_latest_frame()
@@ -305,11 +313,23 @@ class MacroRunner:
                 action="while_check",
                 detail=detail,
             )
+        if step.step_type == STEP_IF_OCR:
+            return TapEventInfo(
+                step_name=f"OCR: {step.name}",
+                action="if_ocr",
+                detail=f"{step.ocr_mode} {step.ocr_operator} '{step.ocr_target}'",
+            )
         if step.step_type == STEP_DELAY:
             return TapEventInfo(
                 step_name=step.name,
                 action="delay",
                 detail=f"wait {step.delay_seconds:.1f}s",
+            )
+        if step.step_type == STEP_STOP_MACRO:
+            return TapEventInfo(
+                step_name=step.name,
+                action="stop",
+                detail="stop macro",
             )
         return None
 
@@ -388,7 +408,16 @@ class MacroRunner:
                 if not ok:
                     break
 
-            if self._stop_event.is_set():
+            if self._stopped_by_step:
+                self._patch_status(
+                    state="completed",
+                    status_message=f"Completed — stopped by '{self._stop_step_name}'",
+                    next_tap=None,
+                    match_score=None,
+                    match_threshold=None,
+                    wait_progress=None,
+                )
+            elif self._stop_event.is_set():
                 self._patch_status(
                     state="stopped",
                     status_message="Stopped by user",
@@ -484,6 +513,9 @@ class MacroRunner:
             elif step.step_type == STEP_IF_ELSE:
                 if not self._exec_if_else(macro, serial, step, following):
                     return False
+            elif step.step_type == STEP_IF_OCR:
+                if not self._exec_if_ocr(macro, serial, step, following):
+                    return False
             elif step.step_type == STEP_WHILE:
                 if not self._exec_while(macro, serial, step, following):
                     return False
@@ -495,6 +527,11 @@ class MacroRunner:
                 self._patch_status(next_tap=self._preview_script_step(following, width, height))
                 if not self._sleep_interruptible(step.delay_seconds, label=f"Delay: {step.name}"):
                     return False
+            elif step.step_type == STEP_STOP_MACRO:
+                self._stopped_by_step = True
+                self._stop_step_name = step.name
+                self._patch_status(status_message=f"Stopping macro: {step.name}")
+                return False
         return True
 
     def _exec_direct_tap(
@@ -819,6 +856,82 @@ class MacroRunner:
             return self._run_script_steps(macro, serial, step.then_steps, upcoming_after=following)
 
         self._patch_status(status_message=f"IF '{step.name}' NOT matched ({best_score * 100:.0f}%) -> running ELSE branch")
+        return self._run_script_steps(macro, serial, step.else_steps, upcoming_after=following)
+
+    def _exec_if_ocr(
+        self,
+        macro: Macro,
+        serial: str,
+        step: ScriptStep,
+        following: Optional[ScriptStep],
+    ) -> bool:
+        width, height = self._resolve_device_size(macro, serial)
+        self._patch_status(
+            next_tap=self._preview_script_step(step, width, height),
+            match_score=None,
+            match_threshold=None,
+        )
+
+        active_elapsed = 0.0
+        last_tick = time.monotonic()
+        evaluated_once = False
+        matched = False
+        last_detail = ""
+        numeric_hint = step.ocr_mode == OCR_MODE_NUMBER
+
+        while not self._stop_event.is_set():
+            if self._pause_event.is_set():
+                if not self._wait_if_paused():
+                    return False
+                last_tick = time.monotonic()
+                continue
+
+            frame = self._get_fresh_frame(self._last_consumed_frame_id, timeout=0.15)
+            now_tick = time.monotonic()
+            active_elapsed += now_tick - last_tick
+            last_tick = now_tick
+
+            if frame is not None:
+                self._last_consumed_frame_id = frame.frame_id
+                evaluated_once = True
+                raw_text = read_region_text(frame.image, roi=step.roi, numeric_hint=numeric_hint)
+                is_hit, detail = evaluate_ocr_condition(
+                    raw_text=raw_text,
+                    mode=step.ocr_mode,
+                    operator=step.ocr_operator,
+                    target=step.ocr_target,
+                    case_sensitive=step.ocr_case_sensitive,
+                )
+                last_detail = detail
+                progress = (
+                    min(1.0, active_elapsed / step.check_timeout)
+                    if step.check_timeout > 0.0
+                    else 1.0
+                )
+                self._patch_status(
+                    state="running",
+                    status_message=f"OCR '{step.name}': {detail}",
+                    wait_progress=1.0 if is_hit else progress,
+                )
+                if is_hit:
+                    matched = True
+                    break
+
+            if evaluated_once and active_elapsed >= step.check_timeout:
+                break
+            if not evaluated_once and active_elapsed >= max(2.0, step.check_timeout + 1.0):
+                break
+            time.sleep(0.10)
+
+        if self._stop_event.is_set():
+            return False
+
+        self._patch_status(wait_progress=None)
+        if matched:
+            self._patch_status(status_message=f"OCR '{step.name}' MATCHED ({last_detail}) -> running IF branch")
+            return self._run_script_steps(macro, serial, step.then_steps, upcoming_after=following)
+
+        self._patch_status(status_message=f"OCR '{step.name}' NOT matched ({last_detail}) -> running ELSE branch")
         return self._run_script_steps(macro, serial, step.else_steps, upcoming_after=following)
 
     def _exec_while(

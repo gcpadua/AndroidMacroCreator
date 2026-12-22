@@ -7,7 +7,7 @@ import tempfile
 import threading
 import time
 import unittest
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 from PIL import Image, ImageDraw
 
@@ -16,8 +16,13 @@ from src.core.models import (
     MACRO_MODE_RECORDED,
     MACRO_MODE_SCRIPTED,
     MATCH_SOURCE_STATIC,
+    OCR_MODE_NUMBER,
+    OCR_MODE_STRING,
+    ROI,
     STEP_DELAY,
     STEP_IF_ELSE,
+    STEP_IF_OCR,
+    STEP_STOP_MACRO,
     STEP_TAP,
     STEP_WAIT_AND_TAP,
     STEP_WHILE,
@@ -522,6 +527,81 @@ class TestMacroRunner(unittest.TestCase):
                 stop_anim.set()
                 anim_t.join(timeout=1.0)
             adb2.tap.assert_called_once_with("DEV1", 40, 20)
+
+    def test_if_ocr_number_and_stop_macro_breaks_infinite_loop(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            storage = MacroStorage(Path(tmp))
+            adb = MagicMock()
+            stream = FakeScreenStream(_make_screen("lobby"))
+
+            # Simulate score rising across loops: 20,000 -> 40,000 -> 52,500 (target >= 50,000!)
+            readings = iter(["Score: 20,000", "Score: 40,000", "Score: 52,500"])
+
+            macro = Macro(
+                name="Farm Until 50k",
+                mode=MACRO_MODE_SCRIPTED,
+                script_steps=[
+                    ScriptStep(
+                        step_type=STEP_IF_OCR,
+                        name="Target Score",
+                        roi=ROI(0.1, 0.1, 0.6, 0.3),
+                        ocr_mode=OCR_MODE_NUMBER,
+                        ocr_operator=">=",
+                        ocr_target="50000",
+                        check_timeout=0.0,
+                        then_steps=[
+                            ScriptStep(step_type=STEP_STOP_MACRO, name="Target Reached"),
+                        ],
+                        else_steps=[
+                            ScriptStep(step_type=STEP_TAP, name="Play Again", tap_x=0.8, tap_y=0.9, post_delay=0.0),
+                        ],
+                    ),
+                    # Must NOT execute once Stop Macro triggers!
+                    ScriptStep(step_type=STEP_TAP, name="Trailing Step", tap_x=0.1, tap_y=0.1, post_delay=0.0),
+                ],
+            )
+
+            with patch("src.core.runner.read_region_text", side_effect=lambda *_a, **_kw: next(readings)):
+                runner = MacroRunner(adb, stream, storage)
+                # Run in INFINITE loop -> Stop Macro must cleanly terminate the entire infinite loop!
+                runner.start(macro, serial="DEV1", infinite=True)
+                self._wait_until_done(runner)
+
+            status = runner.get_status()
+            self.assertEqual(status.state, "completed")
+            self.assertIn("Target Reached", status.status_message)
+            # Loop 1: Play Again + Trailing; Loop 2: Play Again + Trailing; Loop 3: Stop Macro (0 taps)
+            self.assertEqual(adb.tap.call_count, 4)
+
+    def test_if_ocr_string_branching(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            storage = MacroStorage(Path(tmp))
+            adb = MagicMock()
+            stream = FakeScreenStream(_make_screen("lobby"))
+
+            macro = Macro(
+                name="String Check",
+                mode=MACRO_MODE_SCRIPTED,
+                script_steps=[
+                    ScriptStep(
+                        step_type=STEP_IF_OCR,
+                        name="Check MAX",
+                        ocr_mode=OCR_MODE_STRING,
+                        ocr_operator="contains",
+                        ocr_target="MAX",
+                        check_timeout=0.0,
+                        then_steps=[ScriptStep(step_type=STEP_TAP, name="Matched Tap", tap_x=0.5, tap_y=0.5, post_delay=0.0)],
+                        else_steps=[ScriptStep(step_type=STEP_TAP, name="Else Tap", tap_x=0.2, tap_y=0.2, post_delay=0.0)],
+                    )
+                ],
+            )
+            with patch("src.core.runner.read_region_text", return_value="Level max reached"):
+                runner = MacroRunner(adb, stream, storage)
+                runner.start(macro, serial="DEV1", infinite=False, repeat_count=1)
+                self._wait_until_done(runner)
+
+            self.assertEqual(runner.get_status().state, "completed")
+            adb.tap.assert_called_once_with("DEV1", 100, 50)
 
 
 if __name__ == "__main__":
