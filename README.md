@@ -81,6 +81,54 @@ python3 -m unittest discover -s tests -v
 
 ---
 
+## Building Standalone Binaries
+
+Pre-built **Windows (`.exe`)** and **Linux (`AppImage`)** binaries are automatically published on the [GitHub Releases](https://github.com/gcpadua/AndroidMacroCreator/releases) page whenever a new version tag (`v*`) is pushed.
+
+### Build Windows `.exe` Locally
+
+```powershell
+.\scripts\build_windows.ps1
+```
+
+Or manually:
+
+```bash
+pip install -r requirements-build.txt
+python scripts/build_windows.py --clean
+```
+
+Output: `dist/AndroidMacroCreator-<version>-windows-x64.exe`
+
+*(When running the packaged `.exe`, `config.json` and `macros/` are persisted in `%APPDATA%\AndroidMacroCreator`.)*
+
+### Build Linux `AppImage` Locally
+
+```bash
+pip install -r requirements-build.txt
+./scripts/build_linux_appimage.sh
+```
+
+Output: `dist/AndroidMacroCreator-<version>-linux-x86_64.AppImage`
+
+*(When running the packaged `AppImage`, `config.json` and `macros/` are persisted in `~/.local/share/AndroidMacroCreator`.)*
+
+### Automated GitHub Releases
+
+To publish a new version automatically:
+
+1. Bump `__version__` in `src/__init__.py` and commit your changes.
+2. Tag and push the release:
+   ```bash
+   git tag v1.1.0
+   git push origin main --tags
+   ```
+3. GitHub Actions ([`.github/workflows/release.yml`](.github/workflows/release.yml)) will automatically run the test suite, build both the Windows `.exe` and Linux `.AppImage`, generate `SHA256SUMS.txt`, and create a GitHub Release with all artifacts attached.
+
+You can also trigger a manual build anytime via **Actions → Build & Release → Run workflow**.
+
+---
+
 ## Project Structure
 
 ```text
