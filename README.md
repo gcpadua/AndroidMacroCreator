@@ -13,7 +13,10 @@ A cross-platform (Linux & Windows) Python + Tkinter desktop application to autom
   - Displays a step-by-step USB Debugging setup guide and automatically opens the workspace as soon as an authorized phone connects.
 - **Tab 1 — Create Macros (Two Modes)**
   1. **Live Recorder**: Click or drag directly on the live phone preview in Tkinter. Every touch is sent live to your Android device while recording coordinates and exact delays between actions. Edit labels, delays, reorder, or test individual steps before saving.
-  2. **Scripted Builder (Screen Match & If-Else)**: Capture reference screenshots from your phone, click the target tap location, optionally draw a custom Match Region (ROI), adjust the similarity threshold, test similarity live against the current phone screen, and add **If / Else** conditional branches for popups or buttons that do not appear every run.
+  2. **Scripted Builder (Screen Match, If / Else, If Held & While Loops)**: Capture reference screenshots from your phone, click the target tap location, optionally draw a custom Match Region (ROI), adjust the similarity threshold, test similarity live against the current phone screen, and structure logic with:
+     - **Wait & Tap**: Waits for a matching screen and taps the chosen target.
+     - **If / Else** & **If Held**: Conditional branches supporting both instant matching and **Hold (s)** duration (either verifying a reference screen stays matched continuously for N seconds, or **Screen Unchanged / Static** mode to detect when animations stop at the end of a battle).
+     - **While Loop**: Enters when its condition matches (like an `If`), executes its loop body, and re-checks the condition at the end to repeat or continue to the next step (with optional max-iteration cap and hold duration).
 - **Tab 2 — Run Macros**
   - Left side: Saved macro list with **Infinite Loop (`∞`)** or **Repeat N times** controls.
   - Right side: Live phone screen preview (with optional Last Tap / Next Tap overlays) and a bottom **Timeline Bar** displaying **Last Tap**, live match/wait progress, **Next Tap**, and **Pause / Resume** + **Stop** buttons.

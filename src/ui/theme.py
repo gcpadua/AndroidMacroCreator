@@ -153,6 +153,20 @@ def apply_dark_theme(root: tk.Tk) -> ttk.Style:
         foreground=[("disabled", COLORS["text_dim"])],
     )
 
+    style.configure(
+        "SmallDanger.TButton",
+        background=COLORS["danger"],
+        foreground="#FFFFFF",
+        bordercolor=COLORS["danger"],
+        padding=(4, 4),
+        font=FONTS["subheading"],
+    )
+    style.map(
+        "SmallDanger.TButton",
+        background=[("disabled", COLORS["surface"]), ("active", COLORS["danger_hover"])],
+        foreground=[("disabled", COLORS["text_dim"])],
+    )
+
     # Notebook (Main 2-tab bar)
     style.configure(
         "TNotebook",

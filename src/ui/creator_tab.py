@@ -17,11 +17,14 @@ from src.core.matcher import compare_images
 from src.core.models import (
     MACRO_MODE_RECORDED,
     MACRO_MODE_SCRIPTED,
+    MATCH_SOURCE_REFERENCE,
+    MATCH_SOURCE_STATIC,
     ROI,
     STEP_DELAY,
     STEP_IF_ELSE,
     STEP_TAP,
     STEP_WAIT_AND_TAP,
+    STEP_WHILE,
     Macro,
     RecordedStep,
     ScriptStep,
@@ -29,6 +32,14 @@ from src.core.models import (
 from src.core.storage import MacroStorage
 from src.ui.theme import COLORS, FONTS
 from src.ui.widgets.screen_canvas import ScreenCanvas
+
+
+MATCH_SOURCE_LABELS = [
+    ("Reference Screen", MATCH_SOURCE_REFERENCE),
+    ("Screen Unchanged (Static)", MATCH_SOURCE_STATIC),
+]
+MATCH_LABEL_TO_SOURCE = {label: val for label, val in MATCH_SOURCE_LABELS}
+MATCH_SOURCE_TO_LABEL = {val: label for label, val in MATCH_SOURCE_LABELS}
 
 
 class CreatorTab(tk.Frame):
@@ -76,6 +87,9 @@ class CreatorTab(tk.Frame):
         self._post_delay_var = tk.StringVar(value=str(config.default_post_delay))
         self._timeout_var = tk.StringVar(value="0.0")
         self._check_timeout_var = tk.StringVar(value=str(config.default_check_timeout))
+        self._hold_duration_var = tk.StringVar(value="0.0")
+        self._max_iter_var = tk.StringVar(value="0")
+        self._match_source_var = tk.StringVar(value=MATCH_SOURCE_TO_LABEL[MATCH_SOURCE_REFERENCE])
         self._delay_sec_var = tk.StringVar(value="1.0")
         self._match_test_var = tk.StringVar(value="")
         self._coords_var = tk.StringVar(value="Tap: not placed")
@@ -131,7 +145,7 @@ class CreatorTab(tk.Frame):
 
         ttk.Radiobutton(
             row1,
-            text="2. Scripted Builder (Screen Match & If-Else)",
+            text="2. Scripted Builder (Screen Match, If / While)",
             variable=self._mode_var,
             value=MACRO_MODE_SCRIPTED,
             command=self._on_mode_switched,
@@ -305,7 +319,7 @@ class CreatorTab(tk.Frame):
             # Flush current inspector edits before validation
             self._apply_inspector_fields()
             for step in self._macro.iter_script_steps():
-                if step.step_type in (STEP_WAIT_AND_TAP, STEP_IF_ELSE):
+                if step.requires_reference_image():
                     has_img = (
                         step.pending_image is not None
                         or self._storage.resolve_image_path(self._macro.id, step.reference_image) is not None
@@ -528,7 +542,13 @@ class CreatorTab(tk.Frame):
         ttk.Button(btn_row, text="↓", style="Small.TButton", width=3, command=lambda: self._move_rec_step(1)).pack(
             side=tk.LEFT, padx=(0, 4)
         )
-        ttk.Button(btn_row, text="Delete", style="Small.TButton", command=self._delete_rec_step).pack(side=tk.RIGHT)
+        ttk.Button(
+            btn_row,
+            text="-",
+            style="SmallDanger.TButton",
+            width=3,
+            command=self._delete_rec_step,
+        ).pack(side=tk.RIGHT)
 
         self._rec_summary_var = tk.StringVar(value="0 actions  |  Total cycle: 0.0s")
         tk.Label(
@@ -766,7 +786,7 @@ class CreatorTab(tk.Frame):
             highlightthickness=1,
             padx=10,
             pady=10,
-            width=375,
+            width=385,
         )
         left.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
         left.pack_propagate(False)
@@ -789,7 +809,7 @@ class CreatorTab(tk.Frame):
             anchor="w",
         ).pack(fill=tk.X, pady=(2, 8))
 
-        # Add buttons
+        # Add buttons (Row 1: Wait & Tap + If / Else, Row 2: While Loop + If Held, Row 3: Simple & reorder/delete)
         add_row1 = tk.Frame(left, bg=COLORS["surface"])
         add_row1.pack(fill=tk.X, pady=(0, 5))
         ttk.Button(
@@ -806,26 +826,55 @@ class CreatorTab(tk.Frame):
         ).pack(side=tk.LEFT, fill=tk.X, expand=True)
 
         add_row2 = tk.Frame(left, bg=COLORS["surface"])
-        add_row2.pack(fill=tk.X, pady=(0, 8))
+        add_row2.pack(fill=tk.X, pady=(0, 5))
         ttk.Button(
             add_row2,
+            text="+ While Loop",
+            style="Small.TButton",
+            command=lambda: self._add_script_step(STEP_WHILE),
+        ).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 5))
+        ttk.Button(
+            add_row2,
+            text="+ If Held",
+            style="Small.TButton",
+            command=lambda: self._add_script_step(STEP_IF_ELSE, preset_hold=True),
+        ).pack(side=tk.LEFT, fill=tk.X, expand=True)
+
+        add_row3 = tk.Frame(left, bg=COLORS["surface"])
+        add_row3.pack(fill=tk.X, pady=(0, 8))
+        ttk.Button(
+            add_row3,
             text="+ Direct Tap",
             style="Small.TButton",
             command=lambda: self._add_script_step(STEP_TAP),
         ).pack(side=tk.LEFT, padx=(0, 4))
         ttk.Button(
-            add_row2,
+            add_row3,
             text="+ Delay",
             style="Small.TButton",
             command=lambda: self._add_script_step(STEP_DELAY),
         ).pack(side=tk.LEFT, padx=(0, 4))
-        ttk.Button(add_row2, text="↑", style="Small.TButton", width=3, command=lambda: self._move_script_step(-1)).pack(
-            side=tk.LEFT, padx=(4, 2)
-        )
-        ttk.Button(add_row2, text="↓", style="Small.TButton", width=3, command=lambda: self._move_script_step(1)).pack(
-            side=tk.LEFT, padx=(0, 4)
-        )
-        ttk.Button(add_row2, text="Delete", style="Small.TButton", command=self._delete_script_step).pack(side=tk.RIGHT)
+        ttk.Button(
+            add_row3,
+            text="-",
+            style="SmallDanger.TButton",
+            width=3,
+            command=self._delete_script_step,
+        ).pack(side=tk.RIGHT)
+        ttk.Button(
+            add_row3,
+            text="↓",
+            style="Small.TButton",
+            width=3,
+            command=lambda: self._move_script_step(1),
+        ).pack(side=tk.RIGHT, padx=(0, 4))
+        ttk.Button(
+            add_row3,
+            text="↑",
+            style="Small.TButton",
+            width=3,
+            command=lambda: self._move_script_step(-1),
+        ).pack(side=tk.RIGHT, padx=(0, 3))
 
         # Treeview
         tree_wrap = tk.Frame(left, bg=COLORS["surface"])
@@ -840,10 +889,11 @@ class CreatorTab(tk.Frame):
         self._script_tree.heading("#0", text="Step / Branch")
         self._script_tree.heading("detail", text="Condition / Target")
         self._script_tree.column("#0", width=215, stretch=True)
-        self._script_tree.column("detail", width=120, anchor="e")
+        self._script_tree.column("detail", width=130, anchor="e")
 
         self._script_tree.tag_configure("branch_if", foreground=COLORS["success"])
         self._script_tree.tag_configure("branch_else", foreground=COLORS["warning"])
+        self._script_tree.tag_configure("branch_while", foreground=COLORS["roi"])
         self._script_tree.tag_configure("missing_img", foreground=COLORS["danger"])
 
         sc_scroll = ttk.Scrollbar(tree_wrap, orient=tk.VERTICAL, command=self._script_tree.yview)
@@ -854,11 +904,11 @@ class CreatorTab(tk.Frame):
 
         tk.Label(
             left,
-            text="Tip: Select 'IF (Matched)' or 'ELSE (Not Matched)' in the tree, then click a '+' button to add steps inside that branch.",
+            text="Tip: Select 'IF (Matched)', 'ELSE (Not Matched)', or 'DO (While Matched)' in the tree, then click a '+' button to add steps inside it.",
             bg=COLORS["surface"],
             fg=COLORS["text_dim"],
             font=FONTS["tiny"],
-            wraplength=345,
+            wraplength=355,
             justify="left",
             anchor="w",
         ).pack(fill=tk.X, pady=(8, 0))
@@ -983,9 +1033,9 @@ class CreatorTab(tk.Frame):
         self._dyn_params = tk.Frame(self._inspector, bg=COLORS["surface_alt"])
         self._dyn_params.pack(fill=tk.X)
 
-        # Sub-frame: Match threshold (wait_and_tap & if_else)
+        # Sub-frame: Match threshold & params (Wait & Tap)
         self._match_row = tk.Frame(self._dyn_params, bg=COLORS["surface_alt"])
-        tk.Label(self._match_row, text="Similarity Threshold:", bg=COLORS["surface_alt"], fg=COLORS["text"], font=FONTS["small"]).pack(
+        tk.Label(self._match_row, text="Similarity:", bg=COLORS["surface_alt"], fg=COLORS["text"], font=FONTS["small"]).pack(
             side=tk.LEFT, padx=(0, 6)
         )
         self._thresh_scale = ttk.Scale(
@@ -994,7 +1044,7 @@ class CreatorTab(tk.Frame):
             to=99.0,
             variable=self._threshold_var,
             command=self._on_threshold_changed,
-            length=160,
+            length=140,
         )
         self._thresh_scale.pack(side=tk.LEFT, padx=(0, 6))
         self._thresh_label = tk.Label(
@@ -1005,7 +1055,7 @@ class CreatorTab(tk.Frame):
             font=FONTS["mono_bold"],
             width=5,
         )
-        self._thresh_label.pack(side=tk.LEFT, padx=(0, 14))
+        self._thresh_label.pack(side=tk.LEFT, padx=(0, 12))
 
         # Wait & Tap extras
         self._wait_extras = tk.Frame(self._match_row, bg=COLORS["surface_alt"])
@@ -1039,29 +1089,107 @@ class CreatorTab(tk.Frame):
         sp_to.pack(side=tk.LEFT)
         sp_to.bind("<FocusOut>", lambda _e: self._apply_inspector_fields())
 
-        # If-Else extras
-        self._if_extras = tk.Frame(self._match_row, bg=COLORS["surface_alt"])
-        tk.Label(self._if_extras, text="Check Timeout (s):", bg=COLORS["surface_alt"], fg=COLORS["text"], font=FONTS["small"]).pack(
+        # Conditional / Loop panel (If / Else, If Held, While Loop) — 2 neat rows so nothing overflows
+        self._cond_panel = tk.Frame(self._dyn_params, bg=COLORS["surface_alt"])
+
+        cond_row1 = tk.Frame(self._cond_panel, bg=COLORS["surface_alt"])
+        cond_row1.pack(fill=tk.X, pady=(0, 6))
+
+        tk.Label(cond_row1, text="Check:", bg=COLORS["surface_alt"], fg=COLORS["text"], font=FONTS["small"]).pack(
+            side=tk.LEFT, padx=(0, 6)
+        )
+        self._match_source_combo = ttk.Combobox(
+            cond_row1,
+            textvariable=self._match_source_var,
+            values=[label for label, _ in MATCH_SOURCE_LABELS],
+            state="readonly",
+            width=23,
+        )
+        self._match_source_combo.pack(side=tk.LEFT, padx=(0, 12))
+        self._match_source_combo.bind("<<ComboboxSelected>>", self._on_match_source_changed)
+
+        tk.Label(cond_row1, text="Similarity:", bg=COLORS["surface_alt"], fg=COLORS["text"], font=FONTS["small"]).pack(
+            side=tk.LEFT, padx=(0, 6)
+        )
+        self._cond_thresh_scale = ttk.Scale(
+            cond_row1,
+            from_=50.0,
+            to=99.0,
+            variable=self._threshold_var,
+            command=self._on_threshold_changed,
+            length=130,
+        )
+        self._cond_thresh_scale.pack(side=tk.LEFT, padx=(0, 6))
+        self._cond_thresh_label = tk.Label(
+            cond_row1,
+            text="88%",
+            bg=COLORS["surface_alt"],
+            fg=COLORS["primary_hover"],
+            font=FONTS["mono_bold"],
+            width=5,
+        )
+        self._cond_thresh_label.pack(side=tk.LEFT)
+
+        cond_row2 = tk.Frame(self._cond_panel, bg=COLORS["surface_alt"])
+        cond_row2.pack(fill=tk.X)
+
+        tk.Label(cond_row2, text="Check Timeout (s):", bg=COLORS["surface_alt"], fg=COLORS["text"], font=FONTS["small"]).pack(
             side=tk.LEFT, padx=(0, 4)
         )
         sp_chk = ttk.Spinbox(
-            self._if_extras,
+            cond_row2,
             from_=0.0,
             to=120.0,
             increment=0.5,
             textvariable=self._check_timeout_var,
-            width=6,
+            width=5,
             command=self._apply_inspector_fields,
         )
-        sp_chk.pack(side=tk.LEFT, padx=(0, 12))
+        sp_chk.pack(side=tk.LEFT, padx=(0, 10))
         sp_chk.bind("<FocusOut>", lambda _e: self._apply_inspector_fields())
+        sp_chk.bind("<Return>", lambda _e: self._apply_inspector_fields())
 
-        ttk.Button(
-            self._if_extras,
+        tk.Label(cond_row2, text="Hold (s):", bg=COLORS["surface_alt"], fg=COLORS["text"], font=FONTS["small"]).pack(
+            side=tk.LEFT, padx=(0, 4)
+        )
+        sp_hold = ttk.Spinbox(
+            cond_row2,
+            from_=0.0,
+            to=120.0,
+            increment=0.5,
+            textvariable=self._hold_duration_var,
+            width=5,
+            command=self._apply_inspector_fields,
+        )
+        sp_hold.pack(side=tk.LEFT, padx=(0, 10))
+        sp_hold.bind("<FocusOut>", lambda _e: self._apply_inspector_fields())
+        sp_hold.bind("<Return>", lambda _e: self._apply_inspector_fields())
+
+        # Max iterations (shown only for While Loop)
+        self._while_max_wrap = tk.Frame(cond_row2, bg=COLORS["surface_alt"])
+        tk.Label(self._while_max_wrap, text="Max Loops (0=∞):", bg=COLORS["surface_alt"], fg=COLORS["text"], font=FONTS["small"]).pack(
+            side=tk.LEFT, padx=(0, 4)
+        )
+        sp_max = ttk.Spinbox(
+            self._while_max_wrap,
+            from_=0,
+            to=9999,
+            increment=1,
+            textvariable=self._max_iter_var,
+            width=5,
+            command=self._apply_inspector_fields,
+        )
+        sp_max.pack(side=tk.LEFT, padx=(0, 10))
+        sp_max.bind("<FocusOut>", lambda _e: self._apply_inspector_fields())
+        sp_max.bind("<Return>", lambda _e: self._apply_inspector_fields())
+
+        self._quick_branch_tap_btn = ttk.Button(
+            cond_row2,
             text="+ Add Tap at Spot to IF",
             style="Small.TButton",
-            command=self._quick_add_tap_to_if,
-        ).pack(side=tk.LEFT)
+            command=self._quick_add_tap_to_branch,
+        )
+        self._quick_branch_tap_btn.pack(side=tk.RIGHT)
 
         # Direct Tap row
         self._tap_row = tk.Frame(self._dyn_params, bg=COLORS["surface_alt"])
@@ -1107,9 +1235,13 @@ class CreatorTab(tk.Frame):
         self._populate_inspector(None)
 
     def _step_badge(self, step: ScriptStep) -> str:
+        if step.step_type == STEP_IF_ELSE:
+            if step.hold_duration > 0.0 or step.match_source == MATCH_SOURCE_STATIC:
+                return "[IF HELD]"
+            return "[IF / ELSE]"
         mapping = {
             STEP_WAIT_AND_TAP: "[WAIT & TAP]",
-            STEP_IF_ELSE: "[IF / ELSE]",
+            STEP_WHILE: "[WHILE]",
             STEP_TAP: "[TAP]",
             STEP_DELAY: "[DELAY]",
         }
@@ -1124,13 +1256,18 @@ class CreatorTab(tk.Frame):
             if not has_img:
                 return "No screenshot!"
             return f">={step.threshold * 100:.0f}% | ({step.tap_x * 100:.0f}%,{step.tap_y * 100:.0f}%)"
-        if step.step_type == STEP_IF_ELSE:
-            has_img = (
-                step.pending_image is not None
-                or self._storage.resolve_image_path(self._macro.id, step.reference_image) is not None
-            )
-            if not has_img:
-                return "No screenshot!"
+        if step.step_type in (STEP_IF_ELSE, STEP_WHILE):
+            if step.requires_reference_image():
+                has_img = (
+                    step.pending_image is not None
+                    or self._storage.resolve_image_path(self._macro.id, step.reference_image) is not None
+                )
+                if not has_img:
+                    return "No screenshot!"
+            if step.match_source == MATCH_SOURCE_STATIC:
+                return f"static {max(0.1, step.hold_duration):.1f}s | >={step.threshold * 100:.0f}%"
+            if step.hold_duration > 0.0:
+                return f"hold {step.hold_duration:.1f}s | >={step.threshold * 100:.0f}%"
             return f">={step.threshold * 100:.0f}% | {step.check_timeout:.1f}s"
         if step.step_type == STEP_TAP:
             return f"({step.tap_x * 100:.0f}%,{step.tap_y * 100:.0f}%)"
@@ -1147,7 +1284,7 @@ class CreatorTab(tk.Frame):
             nonlocal select_iid
             for idx, step in enumerate(steps):
                 tags: List[str] = []
-                if step.step_type in (STEP_WAIT_AND_TAP, STEP_IF_ELSE):
+                if step.requires_reference_image():
                     has_img = (
                         step.pending_image is not None
                         or self._storage.resolve_image_path(self._macro.id, step.reference_image) is not None
@@ -1172,7 +1309,7 @@ class CreatorTab(tk.Frame):
                         iid,
                         tk.END,
                         text=f"IF (Matched) [{len(step.then_steps)}]",
-                        values=("runs if screen matches",),
+                        values=("runs if condition true",),
                         open=True,
                         tags=("branch_if",),
                     )
@@ -1183,12 +1320,23 @@ class CreatorTab(tk.Frame):
                         iid,
                         tk.END,
                         text=f"ELSE (Not Matched) [{len(step.else_steps)}]",
-                        values=("runs if not matched",),
+                        values=("runs if condition false",),
                         open=True,
                         tags=("branch_else",),
                     )
                     self._tree_meta[else_iid] = ("branch", step, "else")
                     _insert_list(else_iid, step.else_steps)
+                elif step.step_type == STEP_WHILE:
+                    body_iid = self._script_tree.insert(
+                        iid,
+                        tk.END,
+                        text=f"DO (While Matched) [{len(step.body_steps)}]",
+                        values=("repeats while true",),
+                        open=True,
+                        tags=("branch_while",),
+                    )
+                    self._tree_meta[body_iid] = ("branch", step, "body")
+                    _insert_list(body_iid, step.body_steps)
 
         _insert_list("", self._macro.script_steps)
 
@@ -1214,14 +1362,21 @@ class CreatorTab(tk.Frame):
             return
 
         if meta[0] == "branch":
-            parent_if: ScriptStep = meta[1]
+            parent_step: ScriptStep = meta[1]
             branch_kind: str = meta[2]
-            self._selected_step = parent_if
-            self._selected_target_list = parent_if.then_steps if branch_kind == "then" else parent_if.else_steps
+            self._selected_step = parent_step
+            if branch_kind == "then":
+                self._selected_target_list = parent_step.then_steps
+                branch_label = "IF (Matched)"
+            elif branch_kind == "else":
+                self._selected_target_list = parent_step.else_steps
+                branch_label = "ELSE (Not Matched)"
+            else:
+                self._selected_target_list = parent_step.body_steps
+                branch_label = "DO (While Matched)"
             self._selected_insert_index = None
-            branch_label = "IF (Matched)" if branch_kind == "then" else "ELSE (Not Matched)"
-            self._target_hint_var.set(f"Adding to: {branch_label} of '{parent_if.name}'")
-            self._populate_inspector(parent_if)
+            self._target_hint_var.set(f"Adding to: {branch_label} of '{parent_step.name}'")
+            self._populate_inspector(parent_step)
             return
 
         _, step, parent_list, idx = meta
@@ -1231,24 +1386,35 @@ class CreatorTab(tk.Frame):
         if parent_list is self._macro.script_steps:
             self._target_hint_var.set(f"Adding after: '{step.name}' (Root Script)")
         else:
-            self._target_hint_var.set(f"Adding after: '{step.name}' (Inside Branch)")
+            self._target_hint_var.set(f"Adding after: '{step.name}' (Inside Branch / Loop)")
         self._populate_inspector(step)
 
-    def _add_script_step(self, step_type: str) -> None:
+    def _add_script_step(self, step_type: str, preset_hold: bool = False) -> None:
         self._apply_inspector_fields()
         count = self._macro.step_count + 1
-        default_names = {
-            STEP_WAIT_AND_TAP: f"Screen Tap #{count}",
-            STEP_IF_ELSE: f"Check Condition #{count}",
-            STEP_TAP: f"Direct Tap #{count}",
-            STEP_DELAY: f"Wait #{count}",
-        }
+        if step_type == STEP_IF_ELSE and preset_hold:
+            name = f"If Screen Held #{count}"
+            hold_dur = 2.0
+            chk_timeout = max(3.0, self._config.default_check_timeout)
+        else:
+            default_names = {
+                STEP_WAIT_AND_TAP: f"Screen Tap #{count}",
+                STEP_IF_ELSE: f"Check Condition #{count}",
+                STEP_WHILE: f"While Loop #{count}",
+                STEP_TAP: f"Direct Tap #{count}",
+                STEP_DELAY: f"Wait #{count}",
+            }
+            name = default_names.get(step_type, f"Step #{count}")
+            hold_dur = 0.0
+            chk_timeout = self._config.default_check_timeout
+
         step = ScriptStep(
             step_type=step_type,
-            name=default_names.get(step_type, f"Step #{count}"),
+            name=name,
             threshold=self._config.default_threshold,
             post_delay=self._config.default_post_delay,
-            check_timeout=self._config.default_check_timeout,
+            check_timeout=chk_timeout,
+            hold_duration=hold_dur,
         )
 
         target_list = self._selected_target_list
@@ -1259,22 +1425,27 @@ class CreatorTab(tk.Frame):
 
         self._refresh_script_tree(select_step_id=step.id)
 
-    def _quick_add_tap_to_if(self) -> None:
-        if self._selected_step is None or self._selected_step.step_type != STEP_IF_ELSE:
+    def _quick_add_tap_to_branch(self) -> None:
+        if self._selected_step is None or self._selected_step.step_type not in (STEP_IF_ELSE, STEP_WHILE):
             return
-        parent_if = self._selected_step
-        ref_img = self._storage.load_step_image(self._macro.id, parent_if)
+        parent_step = self._selected_step
+        ref_img = self._storage.load_step_image(self._macro.id, parent_step)
         tap_step = ScriptStep(
             step_type=STEP_TAP,
-            name=f"Tap {parent_if.name}",
-            tap_x=parent_if.tap_x,
-            tap_y=parent_if.tap_y,
+            name=f"Tap {parent_step.name}",
+            tap_x=parent_step.tap_x,
+            tap_y=parent_step.tap_y,
             post_delay=self._config.default_post_delay,
             pending_image=ref_img.copy() if ref_img is not None else None,
         )
-        parent_if.then_steps.append(tap_step)
+        if parent_step.step_type == STEP_WHILE:
+            parent_step.body_steps.append(tap_step)
+            msg = f"Added tap step inside WHILE loop '{parent_step.name}'."
+        else:
+            parent_step.then_steps.append(tap_step)
+            msg = f"Added tap step inside IF branch of '{parent_step.name}'."
         self._refresh_script_tree(select_step_id=tap_step.id)
-        self._set_feedback(f"Added tap step inside IF branch of '{parent_if.name}'.", COLORS["success"])
+        self._set_feedback(msg, COLORS["success"])
 
     def _move_script_step(self, delta: int) -> None:
         sel = self._script_tree.selection()
@@ -1304,6 +1475,13 @@ class CreatorTab(tk.Frame):
                 parent=self,
             ):
                 return
+        if step.step_type == STEP_WHILE and step.body_steps:
+            if not messagebox.askyesno(
+                "Delete While Loop",
+                f"Delete '{step.name}' and all steps inside its loop body?",
+                parent=self,
+            ):
+                return
         parent_list.pop(idx)
         next_select_id = parent_list[min(idx, len(parent_list) - 1)].id if parent_list else None
         self._refresh_script_tree(select_step_id=next_select_id)
@@ -1321,7 +1499,8 @@ class CreatorTab(tk.Frame):
         # Hide all dynamic parameter sub-rows first
         self._match_row.pack_forget()
         self._wait_extras.pack_forget()
-        self._if_extras.pack_forget()
+        self._cond_panel.pack_forget()
+        self._while_max_wrap.pack_forget()
         self._tap_row.pack_forget()
         self._delay_row.pack_forget()
 
@@ -1334,7 +1513,7 @@ class CreatorTab(tk.Frame):
             self._script_canvas.set_roi(None)
             self._script_canvas.set_placeholder(
                 "No step selected",
-                "Add a Wait & Tap or If / Else step on the left to start building your script.",
+                "Add a Wait & Tap, If / Else, If Held, or While Loop step on the left to build your script.",
             )
             self._capture_btn.configure(state=tk.DISABLED)
             self._test_match_btn.configure(state=tk.DISABLED)
@@ -1346,16 +1525,22 @@ class CreatorTab(tk.Frame):
 
         self._step_name_entry.configure(state=tk.NORMAL)
         self._step_name_var.set(step.name)
-        self._threshold_var.set(round(step.threshold * 100.0, 1))
-        self._thresh_label.configure(text=f"{step.threshold * 100:.0f}%")
+        pct = round(step.threshold * 100.0, 1)
+        self._threshold_var.set(pct)
+        self._thresh_label.configure(text=f"{pct:.0f}%")
+        self._cond_thresh_label.configure(text=f"{pct:.0f}%")
         self._post_delay_var.set(f"{step.post_delay:.2f}")
         self._timeout_var.set(f"{step.timeout:.1f}")
         self._check_timeout_var.set(f"{step.check_timeout:.1f}")
+        self._hold_duration_var.set(f"{step.hold_duration:.1f}")
+        self._max_iter_var.set(str(step.max_iterations))
+        self._match_source_var.set(MATCH_SOURCE_TO_LABEL.get(step.match_source, "Reference Screen"))
         self._delay_sec_var.set(f"{step.delay_seconds:.1f}")
 
         img = self._storage.load_step_image(self._macro.id, step)
         self._script_canvas.set_image(img)
-        self._script_canvas.set_roi(step.roi if step.step_type in (STEP_WAIT_AND_TAP, STEP_IF_ELSE) else None)
+        is_cond = step.step_type in (STEP_IF_ELSE, STEP_WHILE)
+        self._script_canvas.set_roi(step.roi if step.step_type in (STEP_WAIT_AND_TAP, STEP_IF_ELSE, STEP_WHILE) else None)
 
         if step.step_type == STEP_DELAY:
             self._script_canvas.set_primary_marker(None, None)
@@ -1377,26 +1562,41 @@ class CreatorTab(tk.Frame):
             if img is not None:
                 px = int(round(step.tap_x * img.width))
                 py = int(round(step.tap_y * img.height))
-                marker_label = f"Tap ({px}, {py})" if step.step_type != STEP_IF_ELSE else f"Spot ({px}, {py})"
+                marker_label = f"Spot ({px}, {py})" if is_cond else f"Tap ({px}, {py})"
                 self._script_canvas.set_primary_marker(step.tap_x, step.tap_y, label=marker_label)
                 self._coords_var.set(f"Tap: ({px}, {py})")
             else:
                 self._script_canvas.set_primary_marker(None, None)
                 self._coords_var.set(f"Tap: ({step.tap_x * 100:.0f}%, {step.tap_y * 100:.0f}%)")
-                self._script_canvas.set_placeholder(
-                    "No screenshot captured yet",
-                    "Navigate your phone to the target game screen and click 'Capture Screenshot' above.",
-                )
+                if is_cond and step.match_source == MATCH_SOURCE_STATIC:
+                    self._script_canvas.set_placeholder(
+                        "Static Screen Hold Mode (No screenshot required)",
+                        "Checks whether the live screen stays unchanged for Hold (s). "
+                        "Optionally capture a screenshot only if you want to draw a custom Match Region (ROI).",
+                    )
+                else:
+                    self._script_canvas.set_placeholder(
+                        "No screenshot captured yet",
+                        "Navigate your phone to the target game screen and click 'Capture Screenshot' above.",
+                    )
 
-            if step.step_type in (STEP_WAIT_AND_TAP, STEP_IF_ELSE):
+            if step.step_type == STEP_WAIT_AND_TAP:
                 self._test_match_btn.configure(state=tk.NORMAL if img is not None else tk.DISABLED)
                 self._clear_roi_btn.configure(state=tk.NORMAL)
                 self._update_roi_label(step)
                 self._match_row.pack(fill=tk.X)
-                if step.step_type == STEP_WAIT_AND_TAP:
-                    self._wait_extras.pack(side=tk.LEFT)
+                self._wait_extras.pack(side=tk.LEFT)
+            elif is_cond:
+                can_test = (step.match_source == MATCH_SOURCE_REFERENCE) and (img is not None)
+                self._test_match_btn.configure(state=tk.NORMAL if can_test else tk.DISABLED)
+                self._clear_roi_btn.configure(state=tk.NORMAL)
+                self._update_roi_label(step)
+                self._cond_panel.pack(fill=tk.X)
+                if step.step_type == STEP_WHILE:
+                    self._while_max_wrap.pack(side=tk.LEFT)
+                    self._quick_branch_tap_btn.configure(text="+ Add Tap at Spot to Loop")
                 else:
-                    self._if_extras.pack(side=tk.LEFT)
+                    self._quick_branch_tap_btn.configure(text="+ Add Tap at Spot to IF")
             else:
                 # STEP_TAP
                 self._test_match_btn.configure(state=tk.DISABLED)
@@ -1420,16 +1620,27 @@ class CreatorTab(tk.Frame):
             self._script_canvas.set_interaction_mode("none")
             return
         tool = self._script_tool_var.get()
-        if tool == "draw_roi" and self._selected_step.step_type in (STEP_WAIT_AND_TAP, STEP_IF_ELSE):
+        if tool == "draw_roi" and self._selected_step.step_type in (STEP_WAIT_AND_TAP, STEP_IF_ELSE, STEP_WHILE):
             self._script_canvas.set_interaction_mode("draw_roi")
         else:
             self._script_canvas.set_interaction_mode("pick_point")
+
+    def _on_match_source_changed(self, _event: tk.Event) -> None:
+        if self._updating_inspector or self._selected_step is None:
+            return
+        source = MATCH_LABEL_TO_SOURCE.get(self._match_source_var.get(), MATCH_SOURCE_REFERENCE)
+        self._selected_step.match_source = source
+        if source == MATCH_SOURCE_STATIC and self._selected_step.hold_duration <= 0.0:
+            self._selected_step.hold_duration = 2.0
+            self._hold_duration_var.set("2.0")
+        self._refresh_script_tree(select_step_id=self._selected_step.id)
 
     def _on_threshold_changed(self, _value: str) -> None:
         if self._updating_inspector or self._selected_step is None:
             return
         val = float(self._threshold_var.get())
         self._thresh_label.configure(text=f"{val:.0f}%")
+        self._cond_thresh_label.configure(text=f"{val:.0f}%")
         self._selected_step.threshold = max(0.30, min(0.995, val / 100.0))
         self._update_selected_tree_row()
 
@@ -1451,6 +1662,14 @@ class CreatorTab(tk.Frame):
             pass
         try:
             step.check_timeout = max(0.0, float(self._check_timeout_var.get()))
+        except ValueError:
+            pass
+        try:
+            step.hold_duration = max(0.0, float(self._hold_duration_var.get()))
+        except ValueError:
+            pass
+        try:
+            step.max_iterations = max(0, int(self._max_iter_var.get()))
         except ValueError:
             pass
         try:
@@ -1512,7 +1731,11 @@ class CreatorTab(tk.Frame):
         self._selected_step.tap_x = nx
         self._selected_step.tap_y = ny
         self._coords_var.set(f"Tap: ({px}, {py})")
-        marker_label = f"Tap ({px}, {py})" if self._selected_step.step_type != STEP_IF_ELSE else f"Spot ({px}, {py})"
+        marker_label = (
+            f"Spot ({px}, {py})"
+            if self._selected_step.step_type in (STEP_IF_ELSE, STEP_WHILE)
+            else f"Tap ({px}, {py})"
+        )
         self._script_canvas.set_primary_marker(nx, ny, label=marker_label)
         self._update_selected_tree_row()
 
