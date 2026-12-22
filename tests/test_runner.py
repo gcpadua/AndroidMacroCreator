@@ -15,10 +15,12 @@ from src.adb.stream import ScreenFrame
 from src.core.models import (
     MACRO_MODE_RECORDED,
     MACRO_MODE_SCRIPTED,
+    MATCH_SOURCE_STATIC,
     STEP_DELAY,
     STEP_IF_ELSE,
     STEP_TAP,
     STEP_WAIT_AND_TAP,
+    STEP_WHILE,
     Macro,
     RecordedStep,
     ScriptStep,
@@ -329,6 +331,197 @@ class TestMacroRunner(unittest.TestCase):
             status = runner.get_status()
             self.assertEqual(status.state, "error")
             self.assertIn("missing a reference screenshot", status.error_message.lower())
+
+    def test_while_loop_repeats_until_condition_turns_false_then_continues(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            storage = MacroStorage(Path(tmp))
+            lobby_img = _make_screen("lobby")
+            victory_img = _make_screen("victory")
+            adb = MagicMock()
+            stream = FakeScreenStream(lobby_img)
+
+            taps = []
+
+            def fake_tap(serial, x, y):
+                taps.append((x, y))
+                # After 3 attacks inside the while loop, switch to victory screen so loop exits
+                if len(taps) == 3:
+                    stream.set_image(victory_img)
+
+            adb.tap.side_effect = fake_tap
+
+            macro = Macro(
+                name="While Attack Loop",
+                mode=MACRO_MODE_SCRIPTED,
+                script_steps=[
+                    ScriptStep(
+                        step_type=STEP_WHILE,
+                        name="While In Battle",
+                        check_timeout=0.05,
+                        pending_image=lobby_img,
+                        body_steps=[
+                            ScriptStep(step_type=STEP_TAP, name="Attack", tap_x=0.8, tap_y=0.8, post_delay=0.0)
+                        ],
+                    ),
+                    ScriptStep(step_type=STEP_TAP, name="After Loop", tap_x=0.5, tap_y=0.5, post_delay=0.0),
+                ],
+            )
+            runner = MacroRunner(adb, stream, storage)
+            runner.start(macro, serial="DEV1", infinite=False, repeat_count=1)
+            self._wait_until_done(runner)
+
+            self.assertEqual(runner.get_status().state, "completed")
+            # 3 Attack taps inside while + 1 After Loop tap
+            self.assertEqual(taps, [(160, 80), (160, 80), (160, 80), (100, 50)])
+
+    def test_while_loop_skips_when_initially_false_and_respects_max_iterations(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            storage = MacroStorage(Path(tmp))
+            lobby_img = _make_screen("lobby")
+            victory_img = _make_screen("victory")
+            adb = MagicMock()
+            stream = FakeScreenStream(lobby_img)
+
+            macro = Macro(
+                name="While Skip & Cap",
+                mode=MACRO_MODE_SCRIPTED,
+                script_steps=[
+                    # Initially false (victory != lobby) -> 0 iterations
+                    ScriptStep(
+                        step_type=STEP_WHILE,
+                        name="Skipped While",
+                        check_timeout=0.04,
+                        pending_image=victory_img,
+                        body_steps=[ScriptStep(step_type=STEP_TAP, name="Never", tap_x=0.1, tap_y=0.1, post_delay=0.0)],
+                    ),
+                    # Always true, capped at 2 iterations
+                    ScriptStep(
+                        step_type=STEP_WHILE,
+                        name="Capped While",
+                        check_timeout=0.04,
+                        max_iterations=2,
+                        pending_image=lobby_img,
+                        body_steps=[ScriptStep(step_type=STEP_TAP, name="Capped Tap", tap_x=0.25, tap_y=0.5, post_delay=0.0)],
+                    ),
+                ],
+            )
+            runner = MacroRunner(adb, stream, storage)
+            runner.start(macro, serial="DEV1", infinite=False, repeat_count=1)
+            self._wait_until_done(runner)
+
+            self.assertEqual(runner.get_status().state, "completed")
+            self.assertEqual(adb.tap.call_count, 2)
+            self.assertEqual(adb.tap.call_args_list[0].args, ("DEV1", 50, 50))
+
+    def test_if_held_reference_accepts_steady_and_rejects_brief_flash(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            storage = MacroStorage(Path(tmp))
+            lobby_img = _make_screen("lobby")
+            victory_img = _make_screen("victory")
+
+            # Case 1: Steady hold -> enters IF branch
+            adb1 = MagicMock()
+            stream1 = FakeScreenStream(victory_img)
+            macro = Macro(
+                name="If Victory Held",
+                mode=MACRO_MODE_SCRIPTED,
+                script_steps=[
+                    ScriptStep(
+                        step_type=STEP_IF_ELSE,
+                        name="Victory Held",
+                        hold_duration=0.15,
+                        check_timeout=0.2,
+                        pending_image=victory_img,
+                        then_steps=[ScriptStep(step_type=STEP_TAP, name="Claim", tap_x=0.5, tap_y=0.5, post_delay=0.0)],
+                        else_steps=[ScriptStep(step_type=STEP_TAP, name="Fallback", tap_x=0.1, tap_y=0.1, post_delay=0.0)],
+                    )
+                ],
+            )
+            runner1 = MacroRunner(adb1, stream1, storage)
+            runner1.start(macro, serial="DEV1", infinite=False, repeat_count=1)
+            self._wait_until_done(runner1)
+            adb1.tap.assert_called_once_with("DEV1", 100, 50)
+
+            # Case 2: Screen flashes victory for 60ms then switches away before 180ms hold completes -> ELSE branch
+            adb2 = MagicMock()
+            stream2 = FakeScreenStream(victory_img)
+            macro_flash = Macro(
+                name="Flash Reject",
+                mode=MACRO_MODE_SCRIPTED,
+                script_steps=[
+                    ScriptStep(
+                        step_type=STEP_IF_ELSE,
+                        name="Victory Held",
+                        hold_duration=0.20,
+                        check_timeout=0.18,
+                        pending_image=victory_img,
+                        then_steps=[ScriptStep(step_type=STEP_TAP, name="Claim", tap_x=0.5, tap_y=0.5, post_delay=0.0)],
+                        else_steps=[ScriptStep(step_type=STEP_TAP, name="Fallback", tap_x=0.1, tap_y=0.1, post_delay=0.0)],
+                    )
+                ],
+            )
+            runner2 = MacroRunner(adb2, stream2, storage)
+            runner2.start(macro_flash, serial="DEV1", infinite=False, repeat_count=1)
+            time.sleep(0.06)
+            stream2.set_image(lobby_img)
+            self._wait_until_done(runner2)
+            adb2.tap.assert_called_once_with("DEV1", 20, 10)
+
+    def test_if_held_static_mode_detects_frozen_vs_changing_screen(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            storage = MacroStorage(Path(tmp))
+            lobby_img = _make_screen("lobby")
+            popup_img = _make_screen("popup")
+            victory_img = _make_screen("victory")
+
+            macro = Macro(
+                name="Static Screen Detector",
+                mode=MACRO_MODE_SCRIPTED,
+                script_steps=[
+                    ScriptStep(
+                        step_type=STEP_IF_ELSE,
+                        name="End Screen Static",
+                        match_source=MATCH_SOURCE_STATIC,
+                        hold_duration=0.15,
+                        check_timeout=0.22,
+                        threshold=0.90,
+                        then_steps=[ScriptStep(step_type=STEP_TAP, name="End Tap", tap_x=0.6, tap_y=0.5, post_delay=0.0)],
+                        else_steps=[ScriptStep(step_type=STEP_TAP, name="Still Moving", tap_x=0.2, tap_y=0.2, post_delay=0.0)],
+                    )
+                ],
+            )
+
+            # Case 1: Screen stays completely unchanged -> enters IF
+            adb1 = MagicMock()
+            stream1 = FakeScreenStream(victory_img)
+            runner1 = MacroRunner(adb1, stream1, storage)
+            runner1.start(macro, serial="DEV1", infinite=False, repeat_count=1)
+            self._wait_until_done(runner1)
+            adb1.tap.assert_called_once_with("DEV1", 120, 50)
+
+            # Case 2: Screen keeps alternating every 40ms -> enters ELSE
+            adb2 = MagicMock()
+            stream2 = FakeScreenStream(lobby_img)
+            stop_anim = threading.Event()
+
+            def animate():
+                imgs = [lobby_img, popup_img, victory_img]
+                idx = 0
+                while not stop_anim.is_set():
+                    idx = (idx + 1) % len(imgs)
+                    stream2.set_image(imgs[idx])
+                    time.sleep(0.04)
+
+            anim_t = threading.Thread(target=animate, daemon=True)
+            anim_t.start()
+            try:
+                runner2 = MacroRunner(adb2, stream2, storage)
+                runner2.start(macro, serial="DEV1", infinite=False, repeat_count=1)
+                self._wait_until_done(runner2)
+            finally:
+                stop_anim.set()
+                anim_t.join(timeout=1.0)
+            adb2.tap.assert_called_once_with("DEV1", 40, 20)
 
 
 if __name__ == "__main__":

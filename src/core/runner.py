@@ -16,10 +16,12 @@ from .matcher import ReferenceImageCache, is_screen_match
 from .models import (
     MACRO_MODE_RECORDED,
     MACRO_MODE_SCRIPTED,
+    MATCH_SOURCE_STATIC,
     STEP_DELAY,
     STEP_IF_ELSE,
     STEP_TAP,
     STEP_WAIT_AND_TAP,
+    STEP_WHILE,
     Macro,
     RecordedStep,
     ScriptStep,
@@ -278,10 +280,30 @@ class MacroRunner:
                 detail=detail,
             )
         if step.step_type == STEP_IF_ELSE:
+            if step.match_source == MATCH_SOURCE_STATIC:
+                hold = max(0.1, step.hold_duration)
+                detail = f"static hold {hold:.1f}s (>= {step.threshold * 100:.0f}%)"
+            elif step.hold_duration > 0.0:
+                detail = f"hold {step.hold_duration:.1f}s (>= {step.threshold * 100:.0f}%)"
+            else:
+                detail = f"check {step.check_timeout:.1f}s (>= {step.threshold * 100:.0f}%)"
             return TapEventInfo(
                 step_name=f"If: {step.name}",
                 action="if_check",
-                detail=f"check {step.check_timeout:.1f}s (>= {step.threshold * 100:.0f}%)",
+                detail=detail,
+            )
+        if step.step_type == STEP_WHILE:
+            if step.match_source == MATCH_SOURCE_STATIC:
+                hold = max(0.1, step.hold_duration)
+                detail = f"while static {hold:.1f}s"
+            elif step.hold_duration > 0.0:
+                detail = f"while held {step.hold_duration:.1f}s"
+            else:
+                detail = f"while >= {step.threshold * 100:.0f}%"
+            return TapEventInfo(
+                step_name=f"While: {step.name}",
+                action="while_check",
+                detail=detail,
             )
         if step.step_type == STEP_DELAY:
             return TapEventInfo(
@@ -462,6 +484,9 @@ class MacroRunner:
             elif step.step_type == STEP_IF_ELSE:
                 if not self._exec_if_else(macro, serial, step, following):
                     return False
+            elif step.step_type == STEP_WHILE:
+                if not self._exec_while(macro, serial, step, following):
+                    return False
             elif step.step_type == STEP_TAP:
                 if not self._exec_direct_tap(macro, serial, step, following):
                     return False
@@ -614,14 +639,20 @@ class MacroRunner:
 
         return False
 
-    def _exec_if_else(
+    def _evaluate_condition(
         self,
         macro: Macro,
         serial: str,
         step: ScriptStep,
-        following: Optional[ScriptStep],
-    ) -> bool:
-        ref_img = self._load_step_reference(macro, step)
+        label: str,
+    ) -> Tuple[bool, float]:
+        """Evaluate a screen-match condition (reference or static-hold, instant or held for `hold_duration`)."""
+        is_static = step.match_source == MATCH_SOURCE_STATIC
+        ref_img: Optional[Image.Image] = None
+        if not is_static:
+            ref_img = self._load_step_reference(macro, step)
+
+        required_hold = max(0.1, step.hold_duration) if is_static else max(0.0, step.hold_duration)
         width, height = self._resolve_device_size(macro, serial)
         self._patch_status(
             next_tap=self._preview_script_step(step, width, height),
@@ -633,11 +664,13 @@ class MacroRunner:
         evaluated_once = False
         matched = False
         best_score = 0.0
+        hold_started_at: Optional[float] = None
+        baseline_img: Optional[Image.Image] = None
 
         while not self._stop_event.is_set():
             if self._pause_event.is_set():
                 if not self._wait_if_paused():
-                    return False
+                    return False, best_score
                 last_tick = time.monotonic()
                 continue
 
@@ -649,40 +682,182 @@ class MacroRunner:
             if frame is not None:
                 self._last_consumed_frame_id = frame.frame_id
                 evaluated_once = True
-                is_hit, score = is_screen_match(frame.image, ref_img, threshold=step.threshold, roi=step.roi)
-                best_score = max(best_score, score)
-                progress = (
-                    min(1.0, active_elapsed / step.check_timeout)
-                    if step.check_timeout > 0.0
-                    else 1.0
-                )
-                self._patch_status(
-                    state="running",
-                    status_message=(
-                        f"Checking IF '{step.name}' "
-                        f"({score * 100:.0f}% / {step.threshold * 100:.0f}%)"
-                    ),
-                    match_score=score,
-                    match_threshold=step.threshold,
-                    wait_progress=progress,
-                )
-                if is_hit:
-                    matched = True
-                    break
 
-            if evaluated_once and active_elapsed >= step.check_timeout:
+                if is_static:
+                    if baseline_img is None:
+                        baseline_img = frame.image
+                        hold_started_at = active_elapsed
+                        score = 1.0
+                        best_score = max(best_score, score)
+                        self._patch_status(
+                            state="running",
+                            status_message=f"{label} '{step.name}' holding static 0.0s / {required_hold:.1f}s",
+                            match_score=score,
+                            match_threshold=step.threshold,
+                            wait_progress=0.0,
+                        )
+                        # Wait briefly so we don't spin tightly when frames arrive instantaneously
+                        time.sleep(0.03)
+                        continue
+
+                    is_hit, score = is_screen_match(frame.image, baseline_img, threshold=step.threshold, roi=step.roi)
+                    best_score = max(best_score, score)
+                    if is_hit:
+                        if hold_started_at is None:
+                            hold_started_at = active_elapsed
+                        held = active_elapsed - hold_started_at
+                        progress = min(1.0, held / required_hold)
+                        self._patch_status(
+                            state="running",
+                            status_message=(
+                                f"{label} '{step.name}' static hold "
+                                f"{held:.1f}s / {required_hold:.1f}s ({score * 100:.0f}%)"
+                            ),
+                            match_score=score,
+                            match_threshold=step.threshold,
+                            wait_progress=progress,
+                        )
+                        if held >= required_hold:
+                            matched = True
+                            break
+                        time.sleep(0.03)
+                        continue
+                    else:
+                        # Screen changed: reset baseline and check if check_timeout already passed
+                        baseline_img = frame.image
+                        hold_started_at = active_elapsed
+                        self._patch_status(
+                            state="running",
+                            status_message=(
+                                f"{label} '{step.name}' screen changed ({score * 100:.0f}%) - resetting hold"
+                            ),
+                            match_score=score,
+                            match_threshold=step.threshold,
+                            wait_progress=0.0,
+                        )
+                        if active_elapsed >= step.check_timeout:
+                            break
+                        time.sleep(0.03)
+                        continue
+                else:
+                    assert ref_img is not None
+                    is_hit, score = is_screen_match(frame.image, ref_img, threshold=step.threshold, roi=step.roi)
+                    best_score = max(best_score, score)
+
+                    if is_hit:
+                        if required_hold <= 0.0:
+                            matched = True
+                            self._patch_status(
+                                state="running",
+                                status_message=f"{label} '{step.name}' matched ({score * 100:.0f}%)",
+                                match_score=score,
+                                match_threshold=step.threshold,
+                                wait_progress=1.0,
+                            )
+                            break
+
+                        if hold_started_at is None:
+                            hold_started_at = active_elapsed
+                        held = active_elapsed - hold_started_at
+                        progress = min(1.0, held / required_hold)
+                        self._patch_status(
+                            state="running",
+                            status_message=(
+                                f"{label} '{step.name}' holding "
+                                f"{held:.1f}s / {required_hold:.1f}s ({score * 100:.0f}%)"
+                            ),
+                            match_score=score,
+                            match_threshold=step.threshold,
+                            wait_progress=progress,
+                        )
+                        if held >= required_hold:
+                            matched = True
+                            break
+                        time.sleep(0.03)
+                        continue
+                    else:
+                        hold_started_at = None
+                        progress = (
+                            min(1.0, active_elapsed / step.check_timeout)
+                            if step.check_timeout > 0.0
+                            else 1.0
+                        )
+                        self._patch_status(
+                            state="running",
+                            status_message=(
+                                f"Checking {label} '{step.name}' "
+                                f"({score * 100:.0f}% / {step.threshold * 100:.0f}%)"
+                            ),
+                            match_score=score,
+                            match_threshold=step.threshold,
+                            wait_progress=progress,
+                        )
+
+            # Timeout check when not currently holding a valid match
+            if evaluated_once and hold_started_at is None and active_elapsed >= step.check_timeout:
                 break
             # Guard against missing stream forever when check_timeout == 0
             if not evaluated_once and active_elapsed >= max(2.0, step.check_timeout + 1.0):
                 break
 
+        self._patch_status(match_score=None, match_threshold=None, wait_progress=None)
+        return matched, best_score
+
+    def _exec_if_else(
+        self,
+        macro: Macro,
+        serial: str,
+        step: ScriptStep,
+        following: Optional[ScriptStep],
+    ) -> bool:
+        matched, best_score = self._evaluate_condition(macro, serial, step, label="IF")
         if self._stop_event.is_set():
             return False
 
-        self._patch_status(match_score=None, match_threshold=None, wait_progress=None)
         if matched:
             self._patch_status(status_message=f"IF '{step.name}' MATCHED ({best_score * 100:.0f}%) -> running IF branch")
             return self._run_script_steps(macro, serial, step.then_steps, upcoming_after=following)
 
         self._patch_status(status_message=f"IF '{step.name}' NOT matched ({best_score * 100:.0f}%) -> running ELSE branch")
         return self._run_script_steps(macro, serial, step.else_steps, upcoming_after=following)
+
+    def _exec_while(
+        self,
+        macro: Macro,
+        serial: str,
+        step: ScriptStep,
+        following: Optional[ScriptStep],
+    ) -> bool:
+        iteration = 0
+        while not self._stop_event.is_set():
+            if not self._wait_if_paused():
+                return False
+
+            if step.max_iterations > 0 and iteration >= step.max_iterations:
+                self._patch_status(
+                    status_message=f"WHILE '{step.name}' reached max {step.max_iterations} iteration(s) -> continuing"
+                )
+                break
+
+            label = f"WHILE #{iteration + 1}" if iteration > 0 else "WHILE"
+            matched, best_score = self._evaluate_condition(macro, serial, step, label=label)
+            if self._stop_event.is_set():
+                return False
+
+            if not matched:
+                self._patch_status(
+                    status_message=f"WHILE '{step.name}' condition false ({best_score * 100:.0f}%) -> exiting loop"
+                )
+                break
+
+            iteration += 1
+            self._patch_status(status_message=f"WHILE '{step.name}' matched -> running iteration #{iteration}")
+            if step.body_steps:
+                if not self._run_script_steps(macro, serial, step.body_steps, upcoming_after=step):
+                    return False
+            else:
+                # Empty body acts as a graceful "wait while screen holds/matches"
+                if not self._sleep_interruptible(0.15, label=f"Waiting while '{step.name}'"):
+                    return False
+
+        return not self._stop_event.is_set()

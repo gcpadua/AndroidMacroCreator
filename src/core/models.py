@@ -15,8 +15,12 @@ MACRO_MODE_SCRIPTED = "scripted"
 
 STEP_WAIT_AND_TAP = "wait_and_tap"
 STEP_IF_ELSE = "if_else"
+STEP_WHILE = "while_loop"
 STEP_TAP = "tap"
 STEP_DELAY = "delay"
+
+MATCH_SOURCE_REFERENCE = "reference"
+MATCH_SOURCE_STATIC = "static"
 
 
 def new_id() -> str:
@@ -138,24 +142,28 @@ class ScriptStep:
     name: str = ""
     id: str = field(default_factory=new_id)
 
-    # Matching properties (used by wait_and_tap and if_else)
+    # Matching properties (used by wait_and_tap, if_else, and while_loop)
     reference_image: str = ""
     threshold: float = 0.88
     roi: Optional[ROI] = None
+    match_source: str = MATCH_SOURCE_REFERENCE  # "reference" or "static" (unchanged screen)
 
-    # Tap target (used by wait_and_tap and tap; also optional helper point for if_else editor)
+    # Tap target (used by wait_and_tap and tap; also optional helper point for if_else/while_loop editor)
     tap_x: float = 0.5
     tap_y: float = 0.5
     post_delay: float = 0.8
 
     # Timing properties
     timeout: float = 0.0  # wait_and_tap: 0.0 means wait indefinitely
-    check_timeout: float = 2.5  # if_else: seconds to check before choosing ELSE
+    check_timeout: float = 2.5  # if_else / while_loop: seconds to check before returning false
+    hold_duration: float = 0.0  # seconds screen must stay matched continuously (0.0 = instant match)
+    max_iterations: int = 0  # while_loop: 0 means unlimited iterations while condition holds
     delay_seconds: float = 1.0  # delay step duration
 
-    # Conditional branches (used by if_else)
+    # Conditional & loop branches
     then_steps: List["ScriptStep"] = field(default_factory=list)
     else_steps: List["ScriptStep"] = field(default_factory=list)
+    body_steps: List["ScriptStep"] = field(default_factory=list)
 
     # Transient unsaved screenshot captured in the editor (never serialized to JSON)
     pending_image: Optional[Image.Image] = field(default=None, repr=False, compare=False)
@@ -164,18 +172,30 @@ class ScriptStep:
         self.tap_x = _clamp01(self.tap_x)
         self.tap_y = _clamp01(self.tap_y)
         self.threshold = max(0.30, min(0.995, float(self.threshold)))
+        if self.match_source not in (MATCH_SOURCE_REFERENCE, MATCH_SOURCE_STATIC):
+            self.match_source = MATCH_SOURCE_REFERENCE
         self.post_delay = max(0.0, float(self.post_delay))
         self.timeout = max(0.0, float(self.timeout))
         self.check_timeout = max(0.0, float(self.check_timeout))
+        self.hold_duration = max(0.0, float(self.hold_duration))
+        self.max_iterations = max(0, int(self.max_iterations))
         self.delay_seconds = max(0.0, float(self.delay_seconds))
         if not self.name:
             defaults = {
                 STEP_WAIT_AND_TAP: "Wait & Tap",
-                STEP_IF_ELSE: "If Screen Matches",
+                STEP_IF_ELSE: "If Screen Held" if self.hold_duration > 0 else "If Screen Matches",
+                STEP_WHILE: "While Screen Matches",
                 STEP_TAP: "Direct Tap",
                 STEP_DELAY: "Wait Delay",
             }
             self.name = defaults.get(self.step_type, "Step")
+
+    def requires_reference_image(self) -> bool:
+        if self.step_type == STEP_WAIT_AND_TAP:
+            return True
+        if self.step_type in (STEP_IF_ELSE, STEP_WHILE):
+            return self.match_source == MATCH_SOURCE_REFERENCE
+        return False
 
     def iter_all_steps(self) -> Iterator["ScriptStep"]:
         yield self
@@ -183,9 +203,16 @@ class ScriptStep:
             yield from child.iter_all_steps()
         for child in self.else_steps:
             yield from child.iter_all_steps()
+        for child in self.body_steps:
+            yield from child.iter_all_steps()
 
     def count_steps(self) -> int:
-        return 1 + sum(s.count_steps() for s in self.then_steps) + sum(s.count_steps() for s in self.else_steps)
+        return (
+            1
+            + sum(s.count_steps() for s in self.then_steps)
+            + sum(s.count_steps() for s in self.else_steps)
+            + sum(s.count_steps() for s in self.body_steps)
+        )
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -195,14 +222,18 @@ class ScriptStep:
             "reference_image": self.reference_image,
             "threshold": round(self.threshold, 4),
             "roi": self.roi.to_dict() if self.roi else None,
+            "match_source": self.match_source,
             "tap_x": round(self.tap_x, 5),
             "tap_y": round(self.tap_y, 5),
             "post_delay": round(self.post_delay, 3),
             "timeout": round(self.timeout, 3),
             "check_timeout": round(self.check_timeout, 3),
+            "hold_duration": round(self.hold_duration, 3),
+            "max_iterations": self.max_iterations,
             "delay_seconds": round(self.delay_seconds, 3),
             "then_steps": [s.to_dict() for s in self.then_steps],
             "else_steps": [s.to_dict() for s in self.else_steps],
+            "body_steps": [s.to_dict() for s in self.body_steps],
         }
 
     @classmethod
@@ -214,14 +245,18 @@ class ScriptStep:
             reference_image=str(data.get("reference_image") or ""),
             threshold=float(data.get("threshold", 0.88)),
             roi=ROI.from_dict(data.get("roi")),
+            match_source=str(data.get("match_source") or MATCH_SOURCE_REFERENCE),
             tap_x=float(data.get("tap_x", 0.5)),
             tap_y=float(data.get("tap_y", 0.5)),
             post_delay=float(data.get("post_delay", 0.8)),
             timeout=float(data.get("timeout", 0.0)),
             check_timeout=float(data.get("check_timeout", 2.5)),
+            hold_duration=float(data.get("hold_duration", 0.0)),
+            max_iterations=int(data.get("max_iterations", 0)),
             delay_seconds=float(data.get("delay_seconds", 1.0)),
             then_steps=[cls.from_dict(s) for s in data.get("then_steps", [])],
             else_steps=[cls.from_dict(s) for s in data.get("else_steps", [])],
+            body_steps=[cls.from_dict(s) for s in data.get("body_steps", [])],
         )
 
 

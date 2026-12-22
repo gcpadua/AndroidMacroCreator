@@ -11,11 +11,13 @@ from PIL import Image
 from src.core.models import (
     MACRO_MODE_RECORDED,
     MACRO_MODE_SCRIPTED,
+    MATCH_SOURCE_STATIC,
     ROI,
     STEP_DELAY,
     STEP_IF_ELSE,
     STEP_TAP,
     STEP_WAIT_AND_TAP,
+    STEP_WHILE,
     Macro,
     RecordedStep,
     ScriptStep,
@@ -110,6 +112,60 @@ class TestModelsAndStorage(unittest.TestCase):
 
             self.assertTrue(storage.delete_macro(loaded.id))
             self.assertEqual(storage.list_macros(), [])
+
+    def test_while_loop_and_hold_step_roundtrip(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            storage = MacroStorage(Path(tmp))
+            img_wave = Image.new("RGB", (64, 36), color=(15, 180, 90))
+            img_btn = Image.new("RGB", (64, 36), color=(220, 140, 20))
+
+            while_step = ScriptStep(
+                step_type=STEP_WHILE,
+                name="While Battle Active",
+                threshold=0.86,
+                check_timeout=1.5,
+                hold_duration=0.5,
+                max_iterations=10,
+                pending_image=img_wave,
+                body_steps=[
+                    ScriptStep(
+                        step_type=STEP_WAIT_AND_TAP,
+                        name="Use Skill",
+                        tap_x=0.7,
+                        tap_y=0.8,
+                        pending_image=img_btn,
+                    )
+                ],
+            )
+            static_if = ScriptStep(
+                step_type=STEP_IF_ELSE,
+                name="If End Screen Held",
+                match_source=MATCH_SOURCE_STATIC,
+                hold_duration=2.5,
+                check_timeout=4.0,
+                then_steps=[ScriptStep(step_type=STEP_TAP, name="Continue", tap_x=0.5, tap_y=0.9)],
+            )
+            self.assertTrue(while_step.requires_reference_image())
+            self.assertFalse(static_if.requires_reference_image())
+
+            macro = Macro(name="While & Hold Test", mode=MACRO_MODE_SCRIPTED, script_steps=[while_step, static_if])
+            self.assertEqual(macro.step_count, 4)
+
+            storage.save_macro(macro)
+            loaded = storage.load_macro(macro.id)
+            self.assertEqual(loaded.step_count, 4)
+
+            w_loaded = loaded.script_steps[0]
+            self.assertEqual(w_loaded.step_type, STEP_WHILE)
+            self.assertAlmostEqual(w_loaded.hold_duration, 0.5)
+            self.assertEqual(w_loaded.max_iterations, 10)
+            self.assertEqual(len(w_loaded.body_steps), 1)
+            self.assertIsNotNone(storage.load_step_image(loaded.id, w_loaded))
+            self.assertIsNotNone(storage.load_step_image(loaded.id, w_loaded.body_steps[0]))
+
+            s_loaded = loaded.script_steps[1]
+            self.assertEqual(s_loaded.match_source, MATCH_SOURCE_STATIC)
+            self.assertAlmostEqual(s_loaded.hold_duration, 2.5)
 
 
 if __name__ == "__main__":
