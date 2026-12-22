@@ -1,0 +1,234 @@
+"""Unit tests for the MacroRunner execution engine."""
+
+from __future__ import annotations
+
+from pathlib import Path
+import tempfile
+import threading
+import time
+import unittest
+from unittest.mock import MagicMock
+
+from PIL import Image, ImageDraw
+
+from src.adb.stream import ScreenFrame
+from src.core.models import (
+    MACRO_MODE_RECORDED,
+    MACRO_MODE_SCRIPTED,
+    STEP_DELAY,
+    STEP_IF_ELSE,
+    STEP_TAP,
+    STEP_WAIT_AND_TAP,
+    Macro,
+    RecordedStep,
+    ScriptStep,
+)
+from src.core.runner import MacroRunner
+from src.core.storage import MacroStorage
+
+
+def _make_screen(tag: str) -> Image.Image:
+    img = Image.new("RGB", (200, 100), (20, 25, 35))
+    draw = ImageDraw.Draw(img)
+    if tag == "lobby":
+        draw.rectangle([10, 10, 190, 40], fill=(40, 120, 220))
+        draw.rectangle([130, 60, 190, 90], fill=(240, 190, 30))
+    elif tag == "popup":
+        draw.rectangle([40, 15, 160, 85], fill=(235, 235, 225), outline=(220, 40, 40), width=4)
+        draw.rectangle([70, 50, 130, 75], fill=(40, 200, 90))
+    elif tag == "victory":
+        draw.rectangle([20, 20, 180, 80], fill=(230, 180, 40))
+        draw.ellipse([75, 25, 125, 75], fill=(60, 40, 120))
+    return img
+
+
+class FakeScreenStream:
+    """Deterministic frame feeder for testing MacroRunner without a real phone."""
+
+    def __init__(self, initial_img: Image.Image) -> None:
+        self._lock = threading.Lock()
+        self._frame_id = 1
+        self._img = initial_img
+
+    def set_image(self, img: Image.Image) -> None:
+        with self._lock:
+            self._frame_id += 1
+            self._img = img
+
+    def get_latest_frame(self) -> ScreenFrame:
+        with self._lock:
+            return ScreenFrame(
+                image=self._img,
+                timestamp=time.time(),
+                width=self._img.width,
+                height=self._img.height,
+                capture_ms=1.0,
+                frame_id=self._frame_id,
+            )
+
+    def wait_for_new_frame(self, after_frame_id: int, timeout: float = 0.4) -> ScreenFrame:
+        with self._lock:
+            self._frame_id = max(self._frame_id + 1, after_frame_id + 1)
+            return ScreenFrame(
+                image=self._img,
+                timestamp=time.time(),
+                width=self._img.width,
+                height=self._img.height,
+                capture_ms=1.0,
+                frame_id=self._frame_id,
+            )
+
+
+class TestMacroRunner(unittest.TestCase):
+    def _wait_until_done(self, runner: MacroRunner, timeout: float = 5.0) -> None:
+        deadline = time.monotonic() + timeout
+        while runner.is_running() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertFalse(runner.is_running(), f"Runner did not finish; status={runner.get_status()}")
+
+    def test_recorded_macro_finite_loops_and_timeline(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            storage = MacroStorage(Path(tmp))
+            adb = MagicMock()
+            stream = FakeScreenStream(_make_screen("lobby"))
+            runner = MacroRunner(adb, stream, storage)
+
+            macro = Macro(
+                name="Tap Loop",
+                mode=MACRO_MODE_RECORDED,
+                recorded_steps=[
+                    RecordedStep(name="First", x=0.25, y=0.50, delay_before=0.02),
+                    RecordedStep(name="Second", x=0.75, y=0.80, delay_before=0.02),
+                ],
+            )
+            runner.start(macro, serial="DEV1", infinite=False, repeat_count=2)
+            self._wait_until_done(runner)
+
+            status = runner.get_status()
+            self.assertEqual(status.state, "completed")
+            self.assertEqual(adb.tap.call_count, 4)
+            self.assertEqual(adb.tap.call_args_list[0].args, ("DEV1", 50, 50))
+            self.assertEqual(adb.tap.call_args_list[1].args, ("DEV1", 150, 80))
+            self.assertIsNotNone(status.last_tap)
+            assert status.last_tap is not None
+            self.assertEqual(status.last_tap.step_name, "Second")
+
+    def test_scripted_wait_and_if_else_branches(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            storage = MacroStorage(Path(tmp))
+            lobby_img = _make_screen("lobby")
+            popup_img = _make_screen("popup")
+            victory_img = _make_screen("victory")
+
+            adb = MagicMock()
+            stream = FakeScreenStream(lobby_img)
+
+            # Sequence: starts on lobby -> tap Start -> popup appears on loop 1,
+            # then victory -> loop 2 starts on lobby -> NO popup (victory directly)!
+            taps_log = []
+
+            def fake_tap(serial, x, y):
+                taps_log.append((x, y))
+                if len(taps_log) == 1:
+                    # After lobby tap #1 -> show popup!
+                    stream.set_image(popup_img)
+                elif len(taps_log) == 2:
+                    # After closing popup -> show victory
+                    stream.set_image(victory_img)
+                elif len(taps_log) == 3:
+                    # After victory tap -> back to lobby for loop 2
+                    stream.set_image(lobby_img)
+                elif len(taps_log) == 4:
+                    # Loop 2 lobby tap -> skip popup straight to victory!
+                    stream.set_image(victory_img)
+
+            adb.tap.side_effect = fake_tap
+
+            macro = Macro(
+                name="Farm With Optional Popup",
+                mode=MACRO_MODE_SCRIPTED,
+                script_steps=[
+                    ScriptStep(
+                        step_type=STEP_WAIT_AND_TAP,
+                        name="Start Battle",
+                        tap_x=0.80,
+                        tap_y=0.75,
+                        post_delay=0.0,
+                        pending_image=lobby_img,
+                    ),
+                    ScriptStep(
+                        step_type=STEP_IF_ELSE,
+                        name="Optional Popup",
+                        check_timeout=0.08,
+                        threshold=0.88,
+                        pending_image=popup_img,
+                        then_steps=[
+                            ScriptStep(step_type=STEP_TAP, name="Claim Popup", tap_x=0.50, tap_y=0.60, post_delay=0.0)
+                        ],
+                        else_steps=[
+                            ScriptStep(step_type=STEP_TAP, name="Skip Fallback", tap_x=0.10, tap_y=0.10, post_delay=0.0)
+                        ],
+                    ),
+                    ScriptStep(
+                        step_type=STEP_WAIT_AND_TAP,
+                        name="Replay",
+                        tap_x=0.50,
+                        tap_y=0.50,
+                        post_delay=0.0,
+                        pending_image=victory_img,
+                    ),
+                ],
+            )
+            storage.save_macro(macro)
+            loaded = storage.load_macro(macro.id)
+
+            runner = MacroRunner(adb, stream, storage)
+            runner.start(loaded, serial="DEV1", infinite=False, repeat_count=2)
+            self._wait_until_done(runner)
+
+            self.assertEqual(runner.get_status().state, "completed")
+            # Loop 1: Start (160,75) -> IF Claim Popup (100,60) -> Replay (100,50)
+            # Loop 2: Start (160,75) -> ELSE Skip Fallback (20,10) -> Replay (100,50)
+            self.assertEqual(
+                taps_log,
+                [
+                    (160, 75),
+                    (100, 60),
+                    (100, 50),
+                    (160, 75),
+                    (20, 10),
+                    (100, 50),
+                ],
+            )
+
+    def test_infinite_loop_pause_resume_and_stop(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            storage = MacroStorage(Path(tmp))
+            adb = MagicMock()
+            stream = FakeScreenStream(_make_screen("lobby"))
+            runner = MacroRunner(adb, stream, storage)
+
+            macro = Macro(
+                name="Infinite Tap",
+                mode=MACRO_MODE_RECORDED,
+                recorded_steps=[RecordedStep(name="Hit", x=0.5, y=0.5, delay_before=0.05)],
+            )
+            runner.start(macro, serial="DEV1", infinite=True)
+            time.sleep(0.16)
+            runner.pause()
+            time.sleep(0.06)
+            self.assertEqual(runner.get_status().state, "paused")
+            taps_while_paused = adb.tap.call_count
+            time.sleep(0.16)
+            self.assertEqual(adb.tap.call_count, taps_while_paused)
+
+            runner.resume()
+            time.sleep(0.16)
+            self.assertGreater(adb.tap.call_count, taps_while_paused)
+
+            runner.stop(wait_timeout=2.0)
+            self.assertEqual(runner.get_status().state, "stopped")
+
+
+if __name__ == "__main__":
+    unittest.main()
